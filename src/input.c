@@ -2,6 +2,7 @@
 /* Keyboard and pointer events from the Mac's window to the guest: a queue from the window's thread to the CPU owner,
  * which feeds them to the USB keyboard, tablet and mouse. */
 #include "input.h"
+#include <pthread.h>
 #include <string.h>
 void pt_input_init(PtInputQueue *q, PtEvent *wake, _Atomic uint32_t *kick) {
     memset(q, 0, sizeof *q);
@@ -13,7 +14,9 @@ void pt_input_init(PtInputQueue *q, PtEvent *wake, _Atomic uint32_t *kick) {
     q->kick = kick;
 }
 void pt_input_send(void *opaque, const PtInputEvent *e) {
+    static pthread_mutex_t senders = PTHREAD_MUTEX_INITIALIZER; /* the window and the control socket */
     PtInputQueue *q = opaque;
+    pthread_mutex_lock(&senders);
     uint64_t w = atomic_load_explicit(&q->written, memory_order_relaxed);
     if (w - atomic_load_explicit(&q->read, memory_order_acquire) >= 128) {
         atomic_fetch_add_explicit(&q->overflows, 1, memory_order_relaxed);
@@ -22,6 +25,7 @@ void pt_input_send(void *opaque, const PtInputEvent *e) {
         q->events[w % 128] = *e;
         atomic_store_explicit(&q->written, w + 1, memory_order_release);
     }
+    pthread_mutex_unlock(&senders);
     if (q->kick)
         atomic_store_explicit(q->kick, 1, memory_order_release);
     if (q->wake)

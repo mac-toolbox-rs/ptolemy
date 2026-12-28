@@ -284,6 +284,11 @@ static int nd_classic_log(void) {
     if (log < 0) log = pt_env_flag("PT_CLASSIC_LOG");
     return log;
 }
+/* Input that the guest has not read, or a pointer that has not arrived: for the control socket. */
+static _Atomic int input_busy;
+int pt_devices_input_busy(void) {
+    return atomic_load(&input_busy);
+}
 /* View > Voodoo5 Screen (firmware.c): the screen the window shows, width << 16 | height, 0 the main one. */
 static _Atomic uint32_t classic_screen;
 void pt_devices_classic_screen(unsigned width, unsigned height) {
@@ -562,6 +567,7 @@ void pt_devices_service(PtDevices *d, uint64_t now) {
         }
     }
     nd_classic_pointer(d, now);
+    atomic_store(&input_busy, d->classic_on || d->hid[0].count || d->hid[1].count || d->hid[2].count);
     pt_pmu_service(&d->pmu, now);
     int retry = pt_ata_service(&d->ata[0]) | pt_ata_service(&d->ata[1]) | pt_usb_msc_service(&d->storage);
     /* Control descriptors (NOP, STORE/LOAD QUAD, STOP, waits) run on every active channel, not only inside an ATA transfer

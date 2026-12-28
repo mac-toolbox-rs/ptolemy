@@ -1158,7 +1158,8 @@ final class SpeedSlider: NSSlider {  // CPU Speed's steps (cpuSpeedSteps): the p
 func settingsAlert(_ item: Installation) -> (
     alert: NSAlert, profile: NSPopUpButton, screen: NSPopUpButton, cpu: NSPopUpButton, gpu: NSPopUpButton, vram: NSPopUpButton,
     ram: NSPopUpButton, disk: NSTextField,
-    display: NSPopUpButton, upscale: NSButton, scale: NSPopUpButton, network: NSPopUpButton, speed: SpeedSlider
+    display: NSPopUpButton, upscale: NSButton, scale: NSPopUpButton, network: NSPopUpButton, speed: SpeedSlider,
+    ssh: NSTextField, automation: NSButton
 ) {
     let alert = NSAlert()
     alert.messageText = PT("Settings for %@", item.name)
@@ -1223,6 +1224,17 @@ func settingsAlert(_ item: Installation) -> (
     speed.changed()
     let pace = NSStackView(views: [speed, speed.label])
     pace.spacing = 8
+    let ssh = NSTextField(string: item.sshPort.map(String.init) ?? "")
+    ssh.placeholderString = "2222"
+    ssh.widthAnchor.constraint(equalToConstant: 64).isActive = true
+    ssh.toolTip = PT("Programs on this Mac reach the machine's SSH server at this port of localhost. Other computers cannot. Empty: closed.")
+    let local = NSTextField(labelWithString: PT("on localhost (empty: closed)"))
+    local.textColor = .secondaryLabelColor
+    let door = NSStackView(views: [ssh, local])
+    door.spacing = 6
+    let automation = NSButton(checkboxWithTitle: PT("Allow automation"), target: nil, action: nil)
+    automation.state = item.automation == true ? .on : .off
+    automation.toolTip = PT("Programs that run as you, such as an MCP server, can see this machine's screen and use its mouse and keyboard.")
     let disk = NSTextField(string: String(item.diskGiB))
     disk.widthAnchor.constraint(equalToConstant: 64).isActive = true
     func head(_ s: String) -> NSTextField {
@@ -1243,6 +1255,7 @@ func settingsAlert(_ item: Installation) -> (
         [head(PT("CPU Speed:")), pace], [head(PT("Graphics:")), gpu],
         [head(PT("Video Memory:")), vram], [head(PT("Memory:")), memory], [head(PT("Display:")), display], [head(PT("Picture:")), upscale],
         [head(PT("3D Graphics:")), scale], [head(PT("Network:")), network],
+        [head(PT("SSH Port:")), door], [head(PT("Automation:")), automation],
         [head(PT("Disk:")), size],
     ])
     grid.rowSpacing = 10
@@ -1262,9 +1275,10 @@ func settingsAlert(_ item: Installation) -> (
     disk.setAccessibilityLabel(PT("Disk size in gigabytes"))
     display.setAccessibilityLabel(PT("Display mode at startup"))
     upscale.setAccessibilityLabel(PT("Smooth a picture shown larger than the guest draws it, with MetalFX"))
+    ssh.setAccessibilityLabel(PT("SSH Port:"))
     scale.setAccessibilityLabel(PT("How much larger than the system asks its 3D graphics are drawn"))
     alert.accessoryView = grid
-    return (alert, profile, screen, cpu, gpu, vram, ram, disk, display, upscale, scale, network, speed)
+    return (alert, profile, screen, cpu, gpu, vram, ram, disk, display, upscale, scale, network, speed, ssh, automation)
 }
 
 /* The menu bar: the commands of the window with their shortcuts, and the standard application, edit, view and window menus. */

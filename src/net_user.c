@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "net_user.h"
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 enum {
     FLOWS = 32,
     TCPS = 64,
+    FORWARDS = 4,
     RING = 65536,
     RTO = 300,
     TFIN = 1,
@@ -38,7 +40,7 @@ typedef struct {
     uint32_t remote;
     uint64_t used, order;
 } Flow; /* order: last use, in sends */
-/* Guest-initiated TCP. state: 0 free, 1 host connect pending, 2 SYN-ACK sent, 3 open. ring[i] holds host bytes
+/* TCP. state: 0 free, 1 host connect pending, 2 SYN-ACK sent, 3 open, 4 our SYN sent (a forwarded connection). ring[i] holds host bytes
  * [una,top) indexed by sequence number, nxt is the next to send. fin: 1 guest FIN relayed, 2 host EOF (our FIN is top). */
 typedef struct {
     int fd;
@@ -56,6 +58,12 @@ struct PtUserNet {
     Frame tx[PT_NET_QUEUE], rx[PT_NET_QUEUE];
     Flow flow[FLOWS];
     Tcp tcp[TCPS];
+    struct {
+        int fd;
+        uint16_t guest;
+    } forward[FORWARDS]; /* listeners on 127.0.0.1 */
+    _Atomic unsigned forwards;
+    uint16_t peer; /* the last port the gateway connected from */
     PtEvent *wake;
     _Atomic uint32_t *kick;
     _Atomic uint16_t web;
@@ -198,6 +206,58 @@ static void bye(PtUserNet *h, Tcp *c, int how) {
     close(c->fd);
     c->state = 0;
 }
+/* The guest's MSS from its SYN's options, at most ours. */
+static unsigned syn_mss(const uint8_t *t, unsigned off) {
+    unsigned mss = 536;
+    for (unsigned i = 20; i < off && t[i];) {
+        if (t[i] == 1) {
+            i++;
+            continue;
+        }
+        if (off - i < 2 || t[i + 1] < 2 || t[i + 1] > off - i)
+            break;
+        if (t[i] == 2 && t[i + 1] == 4)
+            mss = u16(t + i + 2);
+        i += t[i + 1];
+    }
+    return mss && mss < 1460 ? mss : 1460;
+}
+/* A program of this Mac connected to a forwarded port: the gateway opens a connection to the guest. The host's bytes
+ * wait in its socket until the guest answered. */
+static void inbound(PtUserNet *h, int listener, uint16_t guest) {
+    int fd = accept(listener, NULL, NULL), one = 1;
+    if (fd < 0)
+        return;
+    Tcp *c = NULL;
+    for (unsigned i = 0; i < TCPS && !c; i++)
+        if (!h->tcp[i].state)
+            c = &h->tcp[i];
+    if (!c || fcntl(fd, F_SETFL, O_NONBLOCK) || fcntl(fd, F_SETFD, FD_CLOEXEC) ||
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one) ||
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one)) {
+        close(fd);
+        return;
+    }
+    for (int used = 1; used;) { /* 49152..65535, not one that is still open */
+        h->peer = h->peer < 49152 || h->peer == 65535 ? 49152 : h->peer + 1;
+        used = 0;
+        for (unsigned i = 0; i < TCPS; i++)
+            used |= h->tcp[i].state && h->tcp[i].remote == GATEWAY && h->tcp[i].dport == h->peer;
+    }
+    uint32_t iss = arc4random();
+    uint64_t now = ms();
+    *c = (Tcp){.fd = fd,
+               .state = 4,
+               .sport = guest,
+               .dport = h->peer,
+               .remote = GATEWAY,
+               .una = iss + 1,
+               .nxt = iss + 1,
+               .top = iss + 1,
+               .used = now,
+               .timer = now};
+    segment(h, c, TSYN, iss, 0);
+}
 /* Guest TCP segment to the rootless NAT: a SYN opens a host socket connection, data and ACKs move through the
  * flow's send/receive windows, FIN and RST close it; replies are synthesized TCP segments back to the guest. */
 static void tcp(PtUserNet *h, uint32_t remote, const uint8_t *t, unsigned n) {
@@ -224,22 +284,10 @@ static void tcp(PtUserNet *h, uint32_t remote, const uint8_t *t, unsigned n) {
                  .ack = seq + len + !!(flags & TSYN) + !!(flags & TFIN)};
         if (flags & TRST)
             return;
-        if ((flags & (TSYN | TACK | TFIN)) != TSYN || !spare ||
+        if ((flags & (TSYN | TACK | TFIN)) != TSYN || !spare || remote == GATEWAY ||
             (spare->fd = sock(SOCK_STREAM, 0, web ? 0x7f000001 : remote, web ? web : dport)) < 0) {
             segment(h, &r, flags & TACK ? TRST : TRST | TACK, flags & TACK ? ack : 0, 0);
             return;
-        }
-        unsigned mss = 536;
-        for (unsigned i = 20; i < off && t[i];) {
-            if (t[i] == 1) {
-                i++;
-                continue;
-            }
-            if (off - i < 2 || t[i + 1] < 2 || t[i + 1] > off - i)
-                break;
-            if (t[i] == 2 && t[i + 1] == 4)
-                mss = u16(t + i + 2);
-            i += t[i + 1];
         }
         uint32_t iss = arc4random();
         *spare = (Tcp){.fd = spare->fd,
@@ -247,7 +295,7 @@ static void tcp(PtUserNet *h, uint32_t remote, const uint8_t *t, unsigned n) {
                        .sport = sport,
                        .dport = dport,
                        .wnd = wnd,
-                       .mss = mss && mss < 1460 ? mss : 1460,
+                       .mss = syn_mss(t, off),
                        .remote = remote,
                        .una = iss + 1,
                        .nxt = iss + 1,
@@ -259,6 +307,16 @@ static void tcp(PtUserNet *h, uint32_t remote, const uint8_t *t, unsigned n) {
     c->used = now;
     if (flags & TRST) {
         bye(h, c, 1);
+        return;
+    }
+    if (c->state == 4) { /* the guest's answer to our SYN */
+        if ((flags & (TSYN | TACK)) == (TSYN | TACK) && ack == c->una) {
+            c->state = 3;
+            c->ack = seq + 1;
+            c->wnd = wnd;
+            c->mss = syn_mss(t, off);
+            segment(h, c, TACK, c->nxt, 0);
+        }
         return;
     }
     if (flags & TSYN) {
@@ -408,8 +466,8 @@ static void packet(PtUserNet *h, const uint8_t *b, unsigned n) {
         dhcp(h, udp + 8, bytes - 8);
         return;
     }
-    if (source != GUEST || destination >> 24 == 0 || destination >> 24 >= 224 || destination == GATEWAY ||
-        destination >> 8 == GUEST >> 8 || (destination >> 24 == 127 && !PT_NET_LOOPBACK))
+    if (source != GUEST || destination >> 24 == 0 || destination >> 24 >= 224 ||
+        (destination >> 8 == GUEST >> 8 && (destination != GATEWAY || proto != 6)) || (destination >> 24 == 127 && !PT_NET_LOOPBACK))
         return;
     if (proto == 6) {
         tcp(h, destination, udp, bytes);
@@ -488,7 +546,10 @@ static void *worker(void *opaque) {
     PtUserNet *h = opaque;
     int wait = 1000;
     while (!atomic_load(&h->stop)) {
-        struct pollfd p[1 + FLOWS + TCPS] = {{h->pipe[0], POLLIN, 0}};
+        struct pollfd p[1 + FLOWS + TCPS + FORWARDS] = {{h->pipe[0], POLLIN, 0}};
+        unsigned forwards = atomic_load(&h->forwards);
+        for (unsigned i = 0; i < FORWARDS; i++)
+            p[1 + FLOWS + TCPS + i] = (struct pollfd){i < forwards ? h->forward[i].fd : -1, POLLIN, 0};
         for (unsigned i = 0; i < FLOWS; i++)
             p[i + 1] = (struct pollfd){h->flow[i].fd, POLLIN, 0};
         for (unsigned i = 0; i < TCPS; i++) {
@@ -496,7 +557,7 @@ static void *worker(void *opaque) {
             short e = c->state == 1 ? POLLOUT : c->state == 3 && !(c->fin & 2) && c->top - c->una < RING ? POLLIN : 0;
             p[1 + FLOWS + i] = (struct pollfd){e ? c->fd : -1, e, 0};
         }
-        int ready = poll(p, 1 + FLOWS + TCPS, wait);
+        int ready = poll(p, 1 + FLOWS + TCPS + FORWARDS, wait);
         if (ready < 0 && errno != EINTR)
             break;
         if (p[0].revents) {
@@ -537,6 +598,9 @@ static void *worker(void *opaque) {
             }
             push(h, c, now);
         }
+        for (unsigned i = 0; i < forwards; i++) /* after the flows: they were polled before this one could take a slot */
+            if (p[1 + FLOWS + TCPS + i].revents & POLLIN)
+                inbound(h, h->forward[i].fd, h->forward[i].guest);
         for (unsigned i = 0; i < PT_NET_QUEUE; i++) {
             Frame f;
             pthread_mutex_lock(&h->lock);
@@ -560,15 +624,15 @@ static void *worker(void *opaque) {
             Tcp *c = &h->tcp[i];
             if (!c->state)
                 continue;
-            if (now - c->used > (c->state == 3 && !c->fin ? 7200000u : 240000u)) {
+            if (now - c->used > (c->state == 3 && !c->fin ? 7200000u : c->state == 4 ? 10000u : 240000u)) {
                 bye(h, c, 2);
                 continue;
             }
-            if (c->state == 2 || (c->state == 3 && c->una != c->top + (c->fin >> 1))) {
+            if (c->state == 2 || c->state == 4 || (c->state == 3 && c->una != c->top + (c->fin >> 1))) {
                 if (now - c->timer >= RTO) {
                     c->timer = now;
-                    if (c->state == 2)
-                        segment(h, c, TSYN | TACK, c->una - 1, 0);
+                    if (c->state != 3)
+                        segment(h, c, c->state == 2 ? TSYN | TACK : TSYN, c->una - 1, 0);
                     else {
                         c->nxt = c->una;
                         push(h, c, now);
@@ -624,6 +688,28 @@ static int link_up(void *p) {
 }
 void pt_user_net_web(PtUserNet *h, uint16_t port) {
     atomic_store(&h->web, port);
+}
+/* Before or while the guest runs, from one thread: the worker sees a listener once forwards counts it. */
+int pt_user_net_forward(PtUserNet *h, uint16_t host, uint16_t guest) {
+    unsigned n = atomic_load(&h->forwards);
+    int one = 1, fd;
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(host), .sin_addr = {htonl(INADDR_LOOPBACK)}};
+    if (n == FORWARDS || !guest)
+        return EINVAL;
+    if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
+        return errno;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) || fcntl(fd, F_SETFL, O_NONBLOCK) ||
+        fcntl(fd, F_SETFD, FD_CLOEXEC) || bind(fd, (struct sockaddr *)&sa, sizeof sa) || listen(fd, 16)) {
+        int e = errno;
+        close(fd);
+        return e;
+    }
+    h->forward[n].fd = fd;
+    h->forward[n].guest = guest;
+    atomic_store(&h->forwards, n + 1);
+    uint8_t wake = 1;
+    (void)!write(h->pipe[1], &wake, 1);
+    return 0;
 }
 PtNetIo pt_user_net_io(PtUserNet *h) {
     return (PtNetIo){h, transmit, receive, link_up};
@@ -715,6 +801,8 @@ void pt_user_net_close(PtUserNet *h) {
     for (unsigned i = 0; i < TCPS; i++)
         if (h->tcp[i].state)
             close(h->tcp[i].fd);
+    for (unsigned i = 0; i < atomic_load(&h->forwards); i++)
+        close(h->forward[i].fd);
     close(h->pipe[0]);
     close(h->pipe[1]);
     pthread_mutex_destroy(&h->lock);

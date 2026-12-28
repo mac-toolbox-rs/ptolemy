@@ -702,6 +702,13 @@ final class PtolemyApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDra
                     : item.phase == .installer && item.installerIdentity.classic
                         ? item.installer : optical.map { $0.device.replacingOccurrences(of: "/dev/disk", with: "/dev/rdisk") })
             child.environment = resources.environment(item.phase, item, screen: hostScreen(item.screenName))
+            child.environment?["PT_CONTROL"] = nil
+            if item.phase == .ready && item.automation == true {  // the engine makes the folder too late for this
+                let socket = controlSocket(folder)
+                try FileManager.default.createDirectory(
+                    at: socket.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                child.environment?["PT_CONTROL"] = socket.path
+            }
             /* RC debugging (owner 15.12, to catch a Mac OS 9 installer that hangs): when its session stops, the guest's
              * registers and the last ATA accesses go to the session log and its RAM to stop-ram.bin, removed once the
              * system is installed. */
@@ -797,7 +804,7 @@ final class PtolemyApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDra
         guard !busy, let folder = selected else { return }
         do {
             var item = try Installation.load(folder)
-            let (alert, profile, screen, cpu, gpu, vram, ram, disk, display, upscale, scale, network, speed) = settingsAlert(item)
+            let (alert, profile, screen, cpu, gpu, vram, ram, disk, display, upscale, scale, network, speed, ssh, automation) = settingsAlert(item)
             alert.beginSheetModal(for: window) { response in
                 // Resume Installer starts immediately and must respect the selected network policy too.
                 item.networkMode = NetworkMode(rawValue: network.indexOfSelectedItem) ?? .off
@@ -835,6 +842,13 @@ final class PtolemyApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDra
                     self.show(InstallError(PT("Disk size must stay the same or increase, up to %@ GB", limit)))
                     return
                 }
+                let port = ssh.stringValue.trimmingCharacters(in: .whitespaces)
+                guard port.isEmpty || Int(port).map(sshPorts.contains) ?? false else {
+                    self.show(InstallError(PT("The SSH port must be from 1024 to 65535")))
+                    return
+                }
+                item.sshPort = Int(port)  // empty: closed
+                item.automation = automation.state == .on ? true : nil
                 self.work {
                     if size > item.diskGiB {
                         self.state(PT("Growing a cloned disk; keeping a recovery copy…"))

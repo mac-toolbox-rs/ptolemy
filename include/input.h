@@ -13,7 +13,7 @@ typedef struct {
     int32_t x, y, wheel, pan; /* wheel and pan: scroll counts of the guest's mouse (vertical, horizontal) */
     uint16_t classic_axis_x, classic_axis_y; /* AppKit's exact guest pixel in normalized units + 1; zero if unknown */
 } PtInputEvent;
-/* Main-thread producer. send must COPY the event; never retain the pointer. */
+/* Any thread may send. send must COPY the event; never retain the pointer. */
 typedef struct {
     void *opaque;
     void (*send)(void *, const PtInputEvent *);

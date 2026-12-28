@@ -30,7 +30,7 @@ done
 D=$O/dev
 mkdir -p "$D"
 dev=""
-for unit in platform block dma scsi atapi ata hid input usb_msc usb_uvc ohci audio audio_macos pmu i2c nvram board devices net_rtl net_gem net_user web voodoo1 vsa100 vsa100_2d vsa100_3d vsa100_fifo vsa100_gpu vsa100_pair vsa100_pixel vsa100_texture; do
+for unit in platform block dma scsi atapi ata hid input control usb_msc usb_uvc ohci audio audio_macos pmu i2c nvram board devices net_rtl net_gem net_user web voodoo1 vsa100 vsa100_2d vsa100_3d vsa100_fifo vsa100_gpu vsa100_pair vsa100_pixel vsa100_texture; do
     clang -std=c11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -Iinclude -c "src/$unit.c" -o "$D/$unit.o" -pthread
     dev="$dev $D/$unit.o"
 done

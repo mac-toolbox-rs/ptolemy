@@ -378,3 +378,10 @@
 "Mac OS %@ is older than Mac OS 9. Ptolemy installs Mac OS 9 and Mac OS X 10.0-10.5 for PowerPC." = "Mac OS %@ es anterior a Mac OS 9. Ptolemy instala Mac OS 9 y Mac OS X 10.0–10.5 para PowerPC.";
 "This is %@ %@ (%@). Ptolemy installs Mac OS 9 and Mac OS X 10.0-10.5 for PowerPC." = "Esto es %@ %@ (%@). Ptolemy instala Mac OS 9 y Mac OS X 10.0–10.5 para PowerPC.";
 "No Mac OS on this disc: no Mac OS 9 System Folder and no Mac OS X SystemVersion.plist." = "Este disco no contiene Mac OS: ni carpeta Sistema de Mac OS 9 ni SystemVersion.plist de Mac OS X.";
+"SSH Port:" = "Puerto SSH:";
+"on localhost (empty: closed)" = "en localhost (vacío: cerrado)";
+"Automation:" = "Automatización:";
+"Allow automation" = "Permitir la automatización";
+"The SSH port must be from 1024 to 65535" = "El puerto SSH debe estar entre 1024 y 65535";
+"Programs on this Mac reach the machine's SSH server at this port of localhost. Other computers cannot. Empty: closed." = "Los programas de este Mac llegan al servidor SSH de la máquina por este puerto de localhost. Otros ordenadores no pueden. Vacío: cerrado.";
+"Programs that run as you, such as an MCP server, can see this machine's screen and use its mouse and keyboard." = "Los programas que se ejecutan con tu usuario, como un servidor MCP, pueden ver la pantalla de esta máquina y usar su ratón y su teclado.";

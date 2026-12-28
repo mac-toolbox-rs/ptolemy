@@ -378,3 +378,10 @@
 "Mac OS %@ is older than Mac OS 9. Ptolemy installs Mac OS 9 and Mac OS X 10.0-10.5 for PowerPC." = "Mac OS %@ 早于 Mac OS 9。Ptolemy 可安装 PowerPC 版 Mac OS 9 和 Mac OS X 10.0–10.5。";
 "This is %@ %@ (%@). Ptolemy installs Mac OS 9 and Mac OS X 10.0-10.5 for PowerPC." = "这是 %@ %@（%@）。Ptolemy 可安装 PowerPC 版 Mac OS 9 和 Mac OS X 10.0–10.5。";
 "No Mac OS on this disc: no Mac OS 9 System Folder and no Mac OS X SystemVersion.plist." = "此光盘上没有 Mac OS：既没有 Mac OS 9 的系统文件夹，也没有 Mac OS X 的 SystemVersion.plist。";
+"SSH Port:" = "SSH 端口：";
+"on localhost (empty: closed)" = "位于 localhost（留空：关闭）";
+"Automation:" = "自动化：";
+"Allow automation" = "允许自动化";
+"The SSH port must be from 1024 to 65535" = "SSH 端口必须在 1024 到 65535 之间";
+"Programs on this Mac reach the machine's SSH server at this port of localhost. Other computers cannot. Empty: closed." = "这台 Mac 上的程序可通过 localhost 的此端口访问该机器的 SSH 服务器，其他电脑不能访问。留空：关闭。";
+"Programs that run as you, such as an MCP server, can see this machine's screen and use its mouse and keyboard." = "以您的身份运行的程序（例如 MCP 服务器）可以查看此机器的屏幕，并使用其鼠标和键盘。";

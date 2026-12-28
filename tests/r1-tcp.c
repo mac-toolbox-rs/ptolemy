@@ -14,6 +14,7 @@ static PtNetIo io;
 static int listener;
 static uint16_t port;
 static unsigned guest_mss = 1460;
+static uint32_t far = 0x7f000001; /* who the guest talks to: the server, or the gateway for a forwarded connection */
 static const uint8_t guest_mac[6] = {2, 0x50, 0x54, 0, 0, 15};
 typedef struct {
     uint16_t sport, dport;
@@ -25,7 +26,7 @@ static uint8_t pattern(unsigned i) {
     return (uint8_t)(i ^ i >> 8 ^ i >> 16);
 }
 static uint32_t pseudo(unsigned n) {
-    return (GUEST >> 16) + (GUEST & 65535) + 0x7f00 + 1 + 6 + n;
+    return (GUEST >> 16) + (GUEST & 65535) + (far >> 16) + (far & 65535) + 6 + n;
 }
 static void out(uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, unsigned flags, unsigned wnd, const void *d,
                 unsigned n) {
@@ -39,7 +40,7 @@ static void out(uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, unsi
     ip[8] = 64;
     ip[9] = 6;
     w32(ip + 12, GUEST);
-    w32(ip + 16, 0x7f000001);
+    w32(ip + 16, far);
     w16(ip + 10, sum(ip, 20, 0));
     w16(t, sport);
     w16(t + 2, dport);
@@ -69,7 +70,7 @@ static int in(Seg *s, unsigned timeout) {
     const uint8_t *ip = f + 14, *t = ip + 20;
     unsigned total = u16(ip + 2), head = (t[12] >> 4) * 4;
     assert(n >= 54 && !memcmp(f, guest_mac, 6) && !memcmp(f + 6, router, 6) && u16(f + 12) == 0x800 && ip[0] == 0x45 &&
-           ip[9] == 6 && !sum(ip, 20, 0) && u32(ip + 12) == 0x7f000001 && u32(ip + 16) == GUEST);
+           ip[9] == 6 && !sum(ip, 20, 0) && u32(ip + 12) == far && u32(ip + 16) == GUEST);
     assert(total + 14 == (unsigned)n && head >= 20 && total >= 20 + head && !sum(t, total - 20, pseudo(total - 20)));
     *s = (Seg){u16(t), u16(t + 2),  u32(t + 4),        u32(t + 8),
                t[13],  u16(t + 14), total - 20 - head, head == 24 && t[20] == 2 && t[21] == 4 ? u16(t + 22) : 0,
@@ -279,6 +280,62 @@ static void fuzz(uint16_t closed) {
     pthread_mutex_destroy(&z->lock);
     free(z);
 }
+static int dial(uint16_t to) {
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(to), .sin_addr = {htonl(0x7f000001)}};
+    struct timeval tv = {5, 0};
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) &&
+           !connect(fd, (struct sockaddr *)&sa, sizeof sa));
+    return fd;
+}
+/* Programs of this Mac connect to a forwarded port; the guest is the server on its port 22. */
+static void inbound_test(PtUserNet *h) {
+    uint16_t to = closed_port();
+    Seg s;
+    uint8_t buf[8];
+    char b[8];
+    assert(pt_user_net_forward(h, port, 22) == EADDRINUSE && pt_user_net_forward(h, to, 0) == EINVAL &&
+           !pt_user_net_forward(h, to, 22));
+    while (in(&s, 50)) {
+    }
+    far = GATEWAY;
+    /* The first SYN is lost; what the host sent before the guest answered arrives after it. */
+    int a = dial(to);
+    assert(write(a, "early", 5) == 5);
+    assert(in(&s, 2000) && s.flags == TSYN && s.dport == 22 && s.mss == 1460 && !s.len);
+    uint16_t peer = s.sport;
+    uint32_t rcv = s.seq + 1, snd = 21000;
+    assert(in(&s, 2000) && s.flags == TSYN && s.sport == peer && s.seq == rcv - 1);
+    guest_mss = 536;
+    out(22, peer, snd++, rcv, TSYN | TACK, 65535, NULL, 0);
+    guest_mss = 1460;
+    expect(TACK, snd);
+    port = peer;
+    drain(22, &rcv, snd, buf, 5, 0, 65535, 0);
+    assert(!memcmp(buf, "early", 5));
+    out(22, peer, snd, rcv, TACK | TPSH, 65535, "hello", 5);
+    snd += 5;
+    expect(TACK, snd);
+    assert(recv(a, b, 5, MSG_WAITALL) == 5 && !memcmp(b, "hello", 5));
+    /* A second one at the same time has its own port; the guest refuses it. */
+    int c = dial(to);
+    assert(in(&s, 2000) && s.flags == TSYN && s.sport != peer);
+    out(22, s.sport, 0, s.seq + 1, TRST | TACK, 0, NULL, 0);
+    assert(recv(c, b, 1, 0) < 0 && errno == ECONNRESET);
+    close(c);
+    /* The host closes, then the guest. */
+    close(a);
+    drain(22, &rcv, snd, buf, 0, 1, 65535, 0);
+    out(22, peer, snd, rcv, TFIN | TACK, 65535, NULL, 0);
+    expect(TACK, snd + 1);
+    /* The guest itself reaches nothing at the gateway. */
+    out(50000, 80, 100, 0, TSYN, 65535, NULL, 0);
+    do
+        assert(in(&s, 3000));
+    while (s.dport != 50000);
+    assert(s.flags == (TRST | TACK) && s.ack == 101);
+    far = 0x7f000001;
+}
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     int small = 4096;
@@ -466,6 +523,7 @@ int main(void) {
     out(42000, port, 100, 0, TSYN, 65535, NULL, 0);
     expect(TSYN | TACK, 101);
     out(42000, port, 101, 0, TRST, 0, NULL, 0);
+    inbound_test(h);
     /* UDP still relays through the shared flow path: guest datagram out, host reply back with a valid checksum. */
     int u = socket(AF_INET, SOCK_DGRAM, 0);
     struct timeval tv = {3, 0};

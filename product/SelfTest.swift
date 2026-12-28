@@ -332,6 +332,20 @@ func productSelfTest() throws {
     mdd.cpuSpeed = Int((125000 / Double(hostG4MHz)).rounded())
     try mdd.validate()
     let mddEnvironment = resources.environment(.ready, mdd)
+    var reached = mdd
+    reached.sshPort = 2222
+    reached.automation = true
+    let kept = try JSONDecoder().decode(Installation.self, from: JSONEncoder().encode(reached))
+    try check(
+        kept.sshPort == 2222 && kept.automation == true && resources.environment(.ready, reached)["PT_NET_FORWARD"] == "2222:22"
+            && resources.environment(.installer, reached)["PT_NET_FORWARD"] == nil && mddEnvironment["PT_NET_FORWARD"] == nil,
+        "An SSH port reaches the engine of an installed machine")
+    reached.networkMode = .off
+    try check(resources.environment(.ready, reached)["PT_NET_FORWARD"] == nil, "No network: no SSH port")
+    reached.sshPort = 22
+    try check((try? reached.validate()) == nil, "SSH ports below 1024 are refused")
+    let control = controlSocket(URL(fileURLWithPath: "/m/A294262B-0000-0000-0000-000000000000.ptolemy"), home: URL(fileURLWithPath: "/Users/me"))
+    try check(control.path == "/Users/me/.ptolemy-agent/a294262b.control", "The control socket has a short name of the machine's")
     try check(mddEnvironment["PT_CPUS"] == "2" && mddEnvironment["PT_CPU_MHZ"] == "1250" && mddEnvironment["PT_CPU_SPEED"] == mdd.cpuSpeed.map(String.init)
         && resources.environment(.ready, nine)["PT_CPU_MHZ"] == nil && cpuSpeedSteps(mdd.cpu).contains { $0.percent == mdd.cpuSpeed },
         "Mac OS 9: two 7455 at 1.25 GHz")

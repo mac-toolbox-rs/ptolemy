@@ -85,6 +85,7 @@ void pt_devices_service(PtDevices *, uint64_t now_ns);
 /* Any thread: the screen the classic Mac OS pointer works on (View > Voodoo5 Screen): 0 the main one, else one of
  * width x height to its right. */
 void pt_devices_classic_screen(unsigned width, unsigned height);
+int pt_devices_input_busy(void); /* any thread */
 int pt_devices_classic_target(PtDevices *, uint64_t now, int32_t *h, int32_t *v);
 uint64_t pt_devices_deadline(PtDevices *);
 void pt_devices_audio_stats(PtDevices *); /* one line of audio deltas since the last call (PT_STATS) */

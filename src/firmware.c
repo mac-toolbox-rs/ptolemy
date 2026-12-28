@@ -16,6 +16,7 @@
 #include "pt_agent.h"
 #include "net.h"
 #include "net_user.h"
+#include "control.h"
 #include "web.h"
 #include "pointer_mailbox.h"
 #include "optics/frontend.h"
@@ -561,6 +562,7 @@ static void classic_cursor(int hidden) {
 }
 static PtAgent *agent;
 static const char *agent_socket;
+static PtControl *control; /* PT_CONTROL */
 static int agent_default;
 /* A running classic Mac OS is known by the block translation of its 68k emulator at 68000000; its low memory is
  * logical 0 in the one address space it has (devices.h, classic_low). */
@@ -3286,6 +3288,20 @@ static int machine(void) {
         }
         if (network_user)
             fprintf(stderr, "network: rootless NAT (DHCP, DNS/UDP, outbound TCP, ping)\n");
+        /* PT_NET_FORWARD=HOST:GUEST[,...]: 127.0.0.1:HOST reaches the guest's TCP port GUEST */
+        for (const char *f = network_user ? getenv("PT_NET_FORWARD") : NULL; f && *f;) {
+            unsigned from = 0, to = 0;
+            int used = 0, e = EINVAL;
+            if (sscanf(f, "%5u:%5u%n", &from, &to, &used) == 2 && (!f[used] || f[used] == ',') && from && from < 65536 &&
+                to && to < 65536)
+                e = pt_user_net_forward(network_user, (uint16_t)from, (uint16_t)to);
+            if (e)
+                fprintf(stderr, "network: no connections to the guest: PT_NET_FORWARD=%s: %s\n", f, strerror(e));
+            else
+                fprintf(stderr, "network: 127.0.0.1:%u reaches the guest's port %u\n", from, to);
+            f = strchr(f, ',');
+            f += f != NULL;
+        }
         {
             const char *v = getenv("PT_WEB"); /* PT_WEB=0: the guest's port 80 goes straight out */
             if (network_user && !(v && !strcmp(v, "0"))) {
@@ -3457,6 +3473,11 @@ static int machine(void) {
     }
     if (agent || radeon_enabled)
         c->env_hypercall = private_call;
+    const char *control_path = getenv("PT_CONTROL");
+    if (control_path && *control_path && devices_enabled) {
+        control = pt_control_open(control_path, &peripherals.input, &user_shot, pt_devices_input_busy);
+        fprintf(stderr, "ptolemy: control socket %s%s%s\n", control_path, control ? "" : ": ", control ? "" : strerror(errno));
+    }
     pthread_t thread, second;
     if (cpu1) { /* as the first after its reset, but for where it starts and whose interrupt check it has */
         cpu1->mem = c->mem;
@@ -3672,6 +3693,8 @@ static int machine(void) {
         c->exit_code = 1;
     }
     c->env_hypercall = NULL;
+    pt_control_close(control);
+    control = NULL;
     if (agent) {
         pt_agent_close(agent);
         agent = NULL;

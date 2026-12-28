@@ -1291,6 +1291,8 @@ struct Installation: Codable {
     var vram: Int? = nil  // Tiger and Leopard: the Radeon's memory in MB, one of vramChoices; nil: videoMemory's default
     var webGateway: Bool? = nil  // the web gateway for old browsers (PT_WEB, Antikythera; GitHub #27); nil: gateway's default
     var cpuSpeed: Int? = nil  // CPU Speed from the start, 1-99 percent (PT_CPU_SPEED; owner 15.12: Zork Nemesis plays at about 35); nil: full
+    var sshPort: Int? = nil  // this port of 127.0.0.1 reaches the machine's SSH server, its port 22 (PT_NET_FORWARD); nil: closed
+    var automation: Bool? = nil  // programs of this user may see the screen and send input (PT_CONTROL, tools/mcp.py); nil: no
     var displayProfile: String { profile ?? (display == nil ? "window" : "custom") }
     var card: String { gpu ?? gpuChoices(self)[0].id }
     /// The web gateway: on for the Mac systems, whose old browsers it serves; off for a machine without a system.
@@ -1317,6 +1319,7 @@ struct Installation: Codable {
         try check(
             cpus.contains(where: { $0.id == cpu }) && (512...2048).contains(ram) && ram % 64 == 0,
             PT("Invalid CPU or memory settings"))
+        try check(sshPort.map(sshPorts.contains) ?? true, PT("The SSH port must be from 1024 to 65535"))
         try check(cpu != "750" || installerIdentity.system != "Leopard", PT("Leopard needs a G4 processor"))
         try check(cpu != "7447a-dual" || installerIdentity.system == "Leopard", PT("Dual G4 needs Leopard"))
         try check(cpuChoices(self).contains { $0.id == cpu }, PT("This processor does not run %@ here", installerIdentity.system))
@@ -1509,6 +1512,7 @@ struct ProductResources {
             e["PT_CPU_SPEED"] = String(s)
             if item.installerIdentity.classic, let mhz = cpuClock(item.cpu, s) { e["PT_CPU_MHZ"] = String(mhz) }  // the clock Mac OS 9 is told
         }
+        if phase == .ready, item.networkMode != .off, let port = item.sshPort { e["PT_NET_FORWARD"] = "\(port):22" }
         if item.networkMode == .off {
             e["PT_DEV_NET"] = "0"
             e["PT_UPDATE_OFFER"] = "0"  // The host would otherwise offer a download over the agent.
@@ -1534,6 +1538,12 @@ struct ProductResources {
         e["OPTICS_INTERNAL"] = item.renderScale ?? defaultRenderScale
         return e
     }
+}
+let sshPorts = 1024...65535
+/// The control socket of a machine that allows automation, in the engine's private folder: a socket's path has at most 103
+/// bytes, too few for one in the machine's own folder. tools/mcp.py finds it by the same name.
+func controlSocket(_ folder: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    home.appendingPathComponent(".ptolemy-agent").appendingPathComponent(folder.lastPathComponent.prefix(8).lowercased() + ".control")
 }
 /// The window as the engine left it at the last stop (window.state in the machine's folder, PT_WINDOW_STATE; GitHub #17,
 /// #25): "full" for full screen, else the window's frame. For a window or full screen profile the next start comes back
