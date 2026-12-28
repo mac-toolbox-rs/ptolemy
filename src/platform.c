@@ -421,6 +421,28 @@ static uint64_t monotonic_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
+/* A short wait with an end of its own (an idle CPU that looks for work again): no looking first, which would use the
+ * host's CPU for as long as the nap, and no change of pt_event_poll's estimate. */
+int pt_event_nap(PtEvent *e, uint64_t observed, uint64_t ns) {
+    int woken = 1;
+    pthread_mutex_lock(&e->lock);
+    if (e->generation == observed) {
+#ifdef __APPLE__
+        struct timespec t = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
+        pthread_cond_timedwait_relative_np(&e->cond, &e->lock, &t);
+#else
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        t.tv_nsec += (long)(ns % 1000000000);
+        t.tv_sec += (time_t)(ns / 1000000000) + t.tv_nsec / 1000000000;
+        t.tv_nsec %= 1000000000;
+        pthread_cond_timedwait(&e->cond, &e->lock, &t);
+#endif
+        woken = e->generation != observed;
+    }
+    pthread_mutex_unlock(&e->lock);
+    return woken;
+}
 /* Waits until the event's generation moves past observed, or the timeout (0: no wait, UINT64_MAX: forever). */
 int pt_event_wait(PtEvent *e, uint64_t observed, uint64_t ns) {
     struct timespec ts;
@@ -486,6 +508,9 @@ void pt_fw_init(PtFwCfg *f, uint64_t ram_bytes) {
         uint64_t value;
     };
     const PtBootMode *display = pt_boot_mode(getenv("PT_EDID_MODE"));
+    /* PT_CPU_MHZ: the clock the guest is told, for a machine whose CPU Speed is that of a real one */
+    const char *mhz = getenv("PT_CPU_MHZ");
+    uint64_t cpu_hz = mhz && atoi(mhz) >= 100 && atoi(mhz) <= 4000 ? atoi(mhz) * 1000000ull : 1666666666;
     /* Mac OS X 10.0 and 10.1 run their clock at the bus clock over its integer ratio to "timebase-frequency"
      * (gPEClockFrequencyInfo dec_den = bus / timebase): 166.67 MHz over 25 MHz gave 6, a timebase of 27.78 MHz, and
      * their time ran 10% slow - Puma's sound broke up, its engine writing ahead of the DMA by the wrong clock (15.12).
@@ -503,7 +528,7 @@ void pt_fw_init(PtFwCfg *f, uint64_t ram_bytes) {
                                    {0x8001, 2, display ? display->height : 768},
                                    {0x8002, 2, 32},
                                    {0x8003, 4, 25000000},
-                                   {0x8004, 4, 1666666666},
+                                   {0x8004, 4, cpu_hz},
                                    {0x8008, 4, 0xfff04000},
                                    {0x8009, 4, early ? 100000000 : 166666666},
                                    {0x800b, 4, 1}};

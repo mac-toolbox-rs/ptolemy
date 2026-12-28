@@ -727,6 +727,11 @@ static uint32_t pending(CPU *c, uint32_t ack) {
  * plug-in called ~160 000 times a second). At every 128th such sc, with interrupts on, the CPU waits for one as MSR.POW
  * would (PT_IDLE_CALLS, case 17 below): in a single-processor system nothing but an interrupt gives the idle task's CPU
  * other work. */
+static uint64_t idle_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 int ppc_idle_task_sc(CPU *c, uint32_t pc) {
     static const uint32_t loop[] = {0x3e806964, 0x62946c65}, call[] = {0x3860000c, 0x38800001, 0x3800002e};
     uint32_t w;
@@ -1336,16 +1341,44 @@ int interp_step(CPU *c) {
              * engine CPU a minute with them, 62 without (b6-c396 had them off and is undone; the MacOS9Lives CD desktop
              * of b6-121t showed no difference). Their cost: a program that draws from its event loop waits for
              * interrupts too (Cinebench 2000's renderer runs faster while the mouse moves). */
-            static unsigned calls, every = ~0u;
+            static PT_CPU_LOCAL unsigned calls;
+            static unsigned every = ~0u, nap_us;
             if (every == ~0u) {
-                const char *e = getenv("PT_IDLE_CALLS");
+                const char *e = getenv("PT_IDLE_CALLS"), *n = getenv("PT_IDLE_NAP");
+                nap_us = n ? (unsigned)atoi(n) : 500;
                 every = e ? (unsigned)atoi(e) : 128;
             }
-            if (every && ++calls >= every) {
+            uint32_t p = 0;
+            if (every && pt_smp_cpus() > 1) {
+                /* Two CPUs: the nanokernel gives a task that became ready to an idle CPU by that CPU's own next look
+                 * (this call); it sends no interrupt for it. A wait for an interrupt alone left the second CPU asleep
+                 * with tasks ready: MPProcessors was 2 and every task ran on the first. So with two the wait is a nap,
+                 * after which the CPU looks again. Programs also hand work back and forth (each file call of an MP task
+                 * goes to the Toolbox's task and back), so a CPU looks without a pause for its first 2 ms of idleness,
+                 * and then its naps grow with the time it has been idle, to PT_IDLE_NAP microseconds. */
+                static PT_CPU_LOCAL uint64_t since, last;
+                uint64_t now = idle_ns();
+                if (now - last > 100000) /* something ran in between */
+                    since = now;
+                uint64_t nap = now - since < 2000000 ? 0 : (now - since) / 16;
+                if (nap > nap_us * 1000ull)
+                    nap = nap_us * 1000ull;
+                if (nap && !(p = pending(c, 0)) && !c->halted) {
+                    c->idle_max_ns = nap;
+                    c->env_idle(c);
+                    p = pending(c, 0);
+                    now = idle_ns();
+                }
+                last = now;
+            } else if (every && ++calls >= every) {
                 calls = 0;
-                for (uint32_t p = pending(c, 0); !(p && c->msr & MSR_EE) && !c->halted; p = pending(c, 0))
+                for (p = pending(c, 0); !p && !c->halted; p = pending(c, 0))
                     c->env_idle(c);
             }
+            /* pending() moves the clock: the decrementer can fall due inside it, and then no alarm comes for it any more.
+             * The second CPU, which no device wakes, had its timer waiting for good and was never preempted. */
+            if (p)
+                c->irq = 1;
         }
         c->pc = npc;
         return sys_call(c); // sc

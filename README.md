@@ -16,6 +16,19 @@ never been tried; reports are welcome.
 
 <p align="center"><img src="assets/screenshots/ptolemy-window.png" alt="Ptolemy's window with its machines" width="720"></p>
 
+## This fork
+
+A fork of [dadanobel/ptolemy](https://github.com/dadanobel/ptolemy) 1.0 whose Mac OS 9 machines can have two processors:
+choose **PowerPC Dual G4 7455** in a machine's settings, and the CPU Speed there (1.25 GHz is a Power Mac G4 of 2003, the
+top step is all that this Mac gives). Mac OS 9 runs its Multiprocessing Services tasks on both; the Toolbox and the
+applications' own event loops stay on one at a time, as on the real machine. What changed:
+
+- The second processor gets work. It slept until an interrupt in the nanokernel's idle loop, which Mac OS 9 does not send
+  for a task that became ready, and it could lose its timer.
+- CPU Speed counts clock cycles and reserves its share of a core, so that a limited machine keeps its speed when the Mac
+  is busy or idle. Mac OS 9 is told the chosen clock. Measured on an M2 only; the shares of other chips are estimates.
+- Starting with a low CPU Speed no longer waits for seconds in Mac OS 9's timer calibration.
+
 ## What it does
 
 If you miss your Power Mac G4 or PowerBook G4, Ptolemy gives you one back, in a window on your Mac.

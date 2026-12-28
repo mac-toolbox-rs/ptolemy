@@ -88,6 +88,7 @@ void pt_event_init(PtEvent *);
 void pt_event_destroy(PtEvent *);
 uint64_t pt_event_generation(PtEvent *);
 void pt_event_signal(PtEvent *);
+int pt_event_nap(PtEvent *, uint64_t observed, uint64_t ns);
 int pt_event_wait(PtEvent *, uint64_t observed, uint64_t timeout_ns);
 /* For an event with one waiter that is mostly signalled soon after it starts to wait (a guest CPU's thread: the other
  * CPU hands it work): pt_event_wait first looks at the generation for a while, without sleeping, and a signal in that

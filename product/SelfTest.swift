@@ -326,7 +326,15 @@ func productSelfTest() throws {
         && resources.arguments(item, folder, cd: nil).joined(separator: " ").contains("--ram-mb \(item.ram) "), "Mac OS 9 memory limit")
     nine.ram = 512
     try nine.validate()
-    try check(cpuChoices(nine).map { $0.id } == ["750", "7400", "7455"] && !nine.diskArguments.contains("-fs"), "Mac OS 9: G3, 7400, 7455; blank disk")
+    try check(cpuChoices(nine).map { $0.id } == ["750", "7400", "7455", "7455-dual"] && !nine.diskArguments.contains("-fs"), "Mac OS 9: G3, 7400, 7455, two 7455; blank disk")
+    var mdd = nine  // the Power Mac G4 (Mirrored Drive Doors): two processors at a real clock
+    mdd.cpu = "7455-dual"
+    mdd.cpuSpeed = Int((125000 / Double(hostG4MHz)).rounded())
+    try mdd.validate()
+    let mddEnvironment = resources.environment(.ready, mdd)
+    try check(mddEnvironment["PT_CPUS"] == "2" && mddEnvironment["PT_CPU_MHZ"] == "1250" && mddEnvironment["PT_CPU_SPEED"] == mdd.cpuSpeed.map(String.init)
+        && resources.environment(.ready, nine)["PT_CPU_MHZ"] == nil && cpuSpeedSteps(mdd.cpu).contains { $0.percent == mdd.cpuSpeed },
+        "Mac OS 9: two 7455 at 1.25 GHz")
     let fromCD = resources.arguments(nine, folder, cd: cdURL.path)
     for args in [fromCD, resources.arguments(nine, folder, cd: nil)] {
         try check(args.contains("--network-gmac") && args.contains("--network-user"), "Mac OS 9: GMAC on the user network")
@@ -744,9 +752,9 @@ func productSelfTest() throws {
         chosen.cpu = cpu.id
         let args = resources.arguments(chosen, folder, cd: nil)
         try check(
-            args.contains("--window") && args.firstIndex(of: "--cpu").map { args[$0 + 1] == (cpu.id == "7447a-dual" ? "7447a" : cpu.id) } == true,
+            args.contains("--window") && args.firstIndex(of: "--cpu").map { args[$0 + 1] == cpu.id.replacingOccurrences(of: "-dual", with: "") } == true,
             "Explicit CPU launch contract")
-        try check((resources.environment(.ready, chosen)["PT_CPUS"] == "2") == (cpu.id == "7447a-dual"), "Dual G4 asks the engine for two CPUs")
+        try check((resources.environment(.ready, chosen)["PT_CPUS"] == "2") == cpu.id.hasSuffix("-dual"), "Dual G4 asks the engine for two CPUs")
         var paced = chosen  // CPU Speed (owner 15.12): kept with the machine, from the start once it is installed
         paced.cpuSpeed = 35
         paced = try JSONDecoder().decode(Installation.self, from: JSONEncoder().encode(paced))

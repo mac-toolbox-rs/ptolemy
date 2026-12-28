@@ -100,6 +100,7 @@ typedef struct CPU {
                         uint32_t v); // DEC, TB (268/269/284/285); NULL: the default clock (interp.c)
     uint32_t (*env_irq)(struct CPU *c, uint32_t ack); // pending PEND_* after clearing ack; NULL: the default DEC
     void (*env_idle)(struct CPU *c); // MSR.POW: wait for an interrupt
+    uint64_t idle_max_ns; // for the next env_idle: at most so long (0: until an interrupt); env_idle clears it
     _Atomic uint32_t
             irq; // the environment requests an interrupt check: the JIT polls it on block entry and on backward branches
     uint32_t pend_masked,

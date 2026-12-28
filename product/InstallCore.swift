@@ -1129,7 +1129,8 @@ func nativeJournal(_ bundle: URL) throws -> Bool {
     return changed
 }
 enum InstallPhase: String, Codable { case installer, toolsPending, ready }
-let cpus = [(id: "750", name: "G3 750"), (id: "7400", name: "G4 7400"), (id: "7447a", name: "G4 7447A"), (id: "7447a-dual", name: PT("Dual G4 7447A")), (id: "7455", name: "G4 7455")]  // a machine's processors: id, name
+let cpus = [(id: "750", name: "G3 750"), (id: "7400", name: "G4 7400"), (id: "7447a", name: "G4 7447A"), (id: "7447a-dual", name: PT("Dual G4 7447A")), (id: "7455", name: "G4 7455"),
+            (id: "7455-dual", name: PT("Dual G4 7447A").replacingOccurrences(of: "7447A", with: "7455"))]  // a machine's processors: id, name
 /* How much larger than the system asks its 3D is drawn (the engine's OPTICS_INTERNAL): "1" is as it asks. */
 let renderScales = ["1", "1.5", "2"]
 let defaultRenderScale = "1.5"
@@ -1186,7 +1187,7 @@ let hostChip: String = {
     sysctlbyname("machdep.cpu.brand_string", &name, &size, nil, 0)
     return String(cString: name)
 }()
-let hostG4MHz = [("M1", 3150), ("M2", 3500), ("M3", 4050), ("M4", 5000), ("M5", 5550)].first { hostChip.hasPrefix("Apple " + $0.0) }?.1 ?? 5000
+let hostG4MHz = [("M1", 3150), ("M2", 3200), ("M3", 4050), ("M4", 5000), ("M5", 5550)].first { hostChip.hasPrefix("Apple " + $0.0) }?.1 ?? 5000
 /// The most memory a machine's system can use, in MB: Mac OS 9 takes at most 1.5 GB (and 1 GB for one application; it turns
 /// virtual memory off from 1 GB), Mac OS X on a G4 2 GB (owner 15.12: "А для OS 9 столько можно?").
 func maxRAM(_ identity: InstallerIdentity) -> Int { identity.classic ? 1536 : 2048 }
@@ -1199,10 +1200,17 @@ func mhzText(_ mhz: Int) -> String {
 /// CPU Speed's steps (owner 15.12: real processors, not a G4 at 50 MHz or 4 GHz; 100% is this Mac's own; some 12 steps,
 /// not 100): clock rates real Macs had with the machine's processor, as shares of this Mac's G4 equivalent, then this Mac.
 /// The engine's CPU Speed panel shows the same (PT_CPU_STEPS).
+func cpuClocks(_ cpu: String) -> [Int] {
+    cpu == "750" ? [233, 266, 300, 350, 400, 450, 500, 600, 700, 800, 900] : [350, 400, 450, 500, 533, 667, 733, 867, 1000, 1250, 1420, 1670]
+}
+/// The clock of a CPU Speed that is a real processor's; nil: a share of this Mac.
+func cpuClock(_ cpu: String, _ percent: Int) -> Int? {
+    cpuClocks(cpu).first { Int((Double($0) * 100 / Double(hostG4MHz)).rounded()) == percent }
+}
 func cpuSpeedSteps(_ cpu: String) -> [(percent: Int, name: String)] {
     let g3 = cpu == "750"
     var steps = [(percent: Int, name: String)]()
-    for mhz in g3 ? [233, 266, 300, 350, 400, 450, 500, 600, 700, 800, 900] : [350, 400, 450, 500, 533, 667, 733, 867, 1000, 1250, 1420, 1670] {
+    for mhz in cpuClocks(cpu) {
         let p = Int((Double(mhz) * 100 / Double(hostG4MHz)).rounded())
         if p >= 1 && p <= 99 && p != steps.last?.percent { steps.append((p, (g3 ? "PowerPC G3 " : "PowerPC G4 ") + mhzText(mhz))) }
     }
@@ -1214,12 +1222,13 @@ func cpuSpeedSteps(_ cpu: String) -> [(percent: Int, name: String)] {
 }
 func cpuChoices(_ item: Installation) -> [(id: String, name: String)] {
     switch item.installerIdentity.system {
-    case "Mac OS 9", "Panther": return cpus.filter { $0.id != "7447a" && $0.id != "7447a-dual" }
-    case "Jaguar": return cpus.filter { $0.id != "7447a-dual" }
+    case "Mac OS 9": return cpus.filter { !$0.id.hasPrefix("7447a") }  // the Dual G4 7455: Multiprocessing Services uses both
+    case "Panther": return cpus.filter { $0.id != "7447a" && !$0.id.hasSuffix("-dual") }
+    case "Jaguar": return cpus.filter { !$0.id.hasSuffix("-dual") }
     case "Cheetah", "Puma": return Array(cpus.filter { $0.id == "7400" || $0.id == "750" }.reversed())  // their kernels know 7400 and 7450 (u758zzqv)
-    case "Leopard": return cpus.filter { $0.id != "750" && $0.id != "7455" }
-    case "PtolemyBIOS": return cpus.filter { $0.id != "7447a-dual" }  // every single processor: the user's experiment
-    default: return cpus.filter { $0.id != "7455" && $0.id != "7447a-dual" }
+    case "Leopard": return cpus.filter { $0.id != "750" && !$0.id.hasPrefix("7455") }
+    case "PtolemyBIOS": return cpus.filter { !$0.id.hasSuffix("-dual") }  // every single processor: the user's experiment
+    default: return cpus.filter { !$0.id.hasPrefix("7455") && $0.id != "7447a-dual" }
     }
 }
 /* A machine's graphics cards: id, name. */
@@ -1400,7 +1409,7 @@ struct ProductResources {
             if item.installerIdentity.classic { a.append("--network-gmac") }
         }
         // Explicit model selection leaves the engine's optimization policy independent.
-        a += ["--cpu", item.cpu == "7447a-dual" ? "7447a" : item.cpu]  // Dual G4: two 7447A, PT_CPUS=2 (environment(_:_:))
+        a += ["--cpu", item.cpu.replacingOccurrences(of: "-dual", with: "")]  // Dual G4: two of them, PT_CPUS=2 (environment(_:_:))
         if let cd = cd {  // a machine without a system starts from its CD until something is written to its disk
             a += ["--cd", cd]
             if !item.installerIdentity.bios || blankDisk(folder.appendingPathComponent("Tiger.sparsebundle")) { a.append("--boot-cd") }
@@ -1443,7 +1452,7 @@ struct ProductResources {
     /// screen: the Mac's screen, for the recommended display profiles; nil: the display mode of the settings, full screen.
     func environment(_ phase: InstallPhase, _ item: Installation, screen: HostScreen? = nil) -> [String: String] {
         var e = environment(phase)
-        if item.cpu == "7447a-dual" { e["PT_CPUS"] = "2" }
+        if item.cpu.hasSuffix("-dual") { e["PT_CPUS"] = "2" }
         /* Mac OS 9's games are tried by the owner, not by scripts (7.12): the session log (Logs) keeps a snapshot of the
          * JIT, the VM and the graphics every 10 s for the reading afterwards. */
         if item.installerIdentity.classic {
@@ -1496,7 +1505,10 @@ struct ProductResources {
         }
         if item.installerIdentity.classic || item.installerIdentity.bios { e["PT_CAMERA"] = "0" }  // Mac OS 9 has no driver for it: an alert at every start (u486)
         e["PT_CPU_STEPS"] = cpuSpeedSteps(item.cpu).map { "\($0.percent):\($0.name)" }.joined(separator: "|")  // the CPU Speed panel's steps
-        if phase == .ready, let s = item.cpuSpeed, (1...99).contains(s) { e["PT_CPU_SPEED"] = String(s) }  // installers run at full speed
+        if phase == .ready, let s = item.cpuSpeed, (1...99).contains(s) {  // installers run at full speed
+            e["PT_CPU_SPEED"] = String(s)
+            if item.installerIdentity.classic, let mhz = cpuClock(item.cpu, s) { e["PT_CPU_MHZ"] = String(mhz) }  // the clock Mac OS 9 is told
+        }
         if item.networkMode == .off {
             e["PT_DEV_NET"] = "0"
             e["PT_UPDATE_OFFER"] = "0"  // The host would otherwise offer a download over the agent.

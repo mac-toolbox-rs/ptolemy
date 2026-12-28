@@ -33,6 +33,9 @@
 #include <errno.h>
 #include <signal.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <pthread/qos.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
@@ -1238,24 +1241,71 @@ static unsigned cpu_speed(unsigned percent) {
     }
     return percent;
 }
+/* The limit starts with the guest's first user-mode code. Before it, the "Mac OS ROM" file measures the decrementer
+ * against the VIA's timer in a loop and measures again when they disagree: a rest inside the measurement spoils it, and at
+ * 36 % the loop ran for 2 s to more than 8 s, until one got through. */
+static _Atomic int pace_on;
+/* The work a CPU's thread has done, as nanoseconds of a core at 3.3 GHz: about an M2's performance core with several of
+ * them busy, and set so that 39 % measures as a G4 of 1.25 GHz (a loop of integer instructions); not measured on other
+ * chips. Cycles, not time: macOS lowers the clock of a core with little to do, and a CPU limited to 1.25 GHz by time ran
+ * at 1.04 to 1.2 GHz on a quiet host. thread_selfcounts is libSystem's, without a public header; where it fails, time. */
+extern int thread_selfcounts(uint32_t kind, void *buffer, size_t size);
+static uint64_t thread_work_ns(void) {
+    uint64_t v[2]; /* instructions, cycles */
+    if (thread_selfcounts(1, v, sizeof v) || !v[1])
+        return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return v[1] / 330 * 100;
+}
+/* A limited CPU's thread reserves its share of a core and a third more, for a lower clock (macOS's time-constraint policy,
+ * as audio threads use it), so that the host's other programs do not slow it; there is no pinning to a core on Apple
+ * silicon. PT_CPU_RT=0: not. */
+static void pace_reserve(unsigned percent) {
+    static PT_CPU_LOCAL unsigned have;
+    if (percent == 100)
+        percent = 0;
+    if (percent == have)
+        return;
+    const char *e = getenv("PT_CPU_RT");
+    if (e && !atoi(e))
+        return;
+    have = percent;
+    if (!percent) {
+        struct sched_param high = {.sched_priority = 47};
+        pthread_setschedparam(pthread_self(), SCHED_OTHER, &high);
+        return;
+    }
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    uint32_t ms = (uint32_t)(1000000ull * tb.denom / tb.numer);
+    thread_time_constraint_policy_data_t t = {4 * ms, ms / 25 * (percent < 76 ? percent * 13 / 10 : 99), 4 * ms, 1};
+    kern_return_t r = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                                        (thread_policy_t)&t, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    fprintf(stderr, "ptolemy: CPU %d reserves its %u%% of a core%s\n", pt_smp_self(), percent, r ? ": refused" : "");
+}
 static uint32_t paced_irq(CPU *c, uint32_t ack) {
     int second = c == cpu1;
     PtCpuPace *p = &pace[second];
     PtEvent *e = second ? &wake1 : &wake;
     for (;;) {
-        unsigned percent = atomic_load(&speed_percent);
+        unsigned speed = atomic_load(&speed_percent), percent = speed;
+        if (!atomic_load(&pace_on)) {
+            if (c->msr & MSR_PR)
+                atomic_store(&pace_on, 1);
+            percent = 100;
+        }
+        pace_reserve(percent);
         if (ack || percent == 100) {
             if (percent == 100 && p->percent)
                 *p = (PtCpuPace){0};
             return second ? irq1(c, ack) : irq(c, ack);
         }
         uint64_t g = pt_event_generation(e);
-        uint64_t resume = pt_cpu_pace(p, percent, now_ns());
+        uint64_t resume = pt_cpu_pace(p, percent, now_ns(), thread_work_ns);
         uint32_t pending = second ? irq1(c, 0) : irq(c, 0);
         if (!resume || c->halted)
             return pending;
         uint64_t now = now_ns();
-        if (now >= resume || percent != atomic_load(&speed_percent))
+        if (now >= resume || speed != atomic_load(&speed_percent))
             continue;
         /* Keep servicing input, audio and display on device wakes. No
          * instructions run during the wait, and the peer keeps its turn. */
@@ -1272,9 +1322,13 @@ static void idle(CPU *c) {
     uint32_t pending = c == cpu1 ? irq1(c, 0) : irq(c, 0);
     if (!(pending && (c->msr & MSR_EE)) && !c->halted) {
         pt_smp_sleep_begin(); /* the other CPU has the engine meanwhile */
-        pt_event_wait(e, g, UINT64_MAX);
+        if (c->idle_max_ns)
+            pt_event_nap(e, g, c->idle_max_ns);
+        else
+            pt_event_wait(e, g, UINT64_MAX);
         pt_smp_sleep_end();
     }
+    c->idle_max_ns = 0;
 }
 /* The second CPU's thread: held in reset until the kernel releases it, then a system reset in real mode at 0x100,
  * where XNU's handler finds its start routine (osfmk/ppc/lowmem_vectors.s, ResetHandler). */
