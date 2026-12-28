@@ -50,6 +50,7 @@ struct PtDevices {
      * reported, the cursor seen at the last step and that step, the guest's gain (x16), when the buttons last changed, the
      * next step's time. */
     uint32_t classic_x, classic_y, classic_mouse, classic_phys; /* classic_phys: where low memory was found */
+    uint64_t classic_look; /* when it is looked for again */
     uint8_t classic_buttons, classic_sent;
     struct { uint16_t x, y; uint8_t buttons; } classic_queue[16];
     unsigned classic_best, classic_route;

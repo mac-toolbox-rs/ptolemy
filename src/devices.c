@@ -285,9 +285,9 @@ static int nd_classic_log(void) {
     return log;
 }
 /* Input that the guest has not read, or a pointer that has not arrived: for the control socket. */
-static _Atomic int input_busy;
+static _Atomic int input_busy, pointer_missed;
 int pt_devices_input_busy(void) {
-    return atomic_load(&input_busy);
+    return atomic_load(&input_busy) ? 1 : atomic_load(&pointer_missed) ? 2 : 0;
 }
 /* View > Voodoo5 Screen (firmware.c): the screen the window shows, width << 16 | height, 0 the main one. */
 static _Atomic uint32_t classic_screen;
@@ -360,6 +360,8 @@ static int nd_classic_take(PtDevices *d, const PtInputEvent *e, uint64_t now) {
         nd_classic_reset(d);
     d->classic_route = route;
     d->classic_pin = pin;
+    if (e->type == PT_INPUT_ABSOLUTE)
+        atomic_store(&pointer_missed, !tracked && d->classic_phys != UINT32_MAX); /* else no classic Mac OS */
     if (!tracked) {
         if (route == 4)
             d->classic_sent = d->classic_buttons = e->buttons;
@@ -566,7 +568,15 @@ void pt_devices_service(PtDevices *d, uint64_t now) {
                 pt_hid_release(&d->hid[k]);
         }
     }
+    if (d->classic_phys == UINT32_MAX && d->classic_low && now >= d->classic_look) { /* before the first event needs it: in the
+                                                                                     * nanokernel it is not found */
+        d->classic_look = now + 10000000;
+        nd_classic_low800(d);
+    }
+    int steering = d->classic_on;
     nd_classic_pointer(d, now);
+    if (steering && !d->classic_on && d->classic_best == UINT32_MAX && !d->classic_since)
+        atomic_store(&pointer_missed, 1); /* it gave up (nd_classic_reset) */
     atomic_store(&input_busy, d->classic_on || d->hid[0].count || d->hid[1].count || d->hid[2].count);
     pt_pmu_service(&d->pmu, now);
     int retry = pt_ata_service(&d->ata[0]) | pt_ata_service(&d->ata[1]) | pt_usb_msc_service(&d->storage);

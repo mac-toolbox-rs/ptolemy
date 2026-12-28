@@ -563,6 +563,7 @@ static void classic_cursor(int hidden) {
 static PtAgent *agent;
 static const char *agent_socket;
 static PtControl *control; /* PT_CONTROL */
+static _Atomic uint64_t run_until = UINT64_MAX; /* its run request: the machine pauses then */
 static int agent_default;
 /* A running classic Mac OS is known by the block translation of its 68k emulator at 68000000; its low memory is
  * logical 0 in the one address space it has (devices.h, classic_low). */
@@ -846,6 +847,8 @@ static void schedule_alarm(void) {
         deadline = gpu_at;
     if (script_at < deadline)
         deadline = script_at;
+    if (atomic_load(&run_until) < deadline)
+        deadline = atomic_load(&run_until);
     if (network_enabled && !network_gmac && pt_net_rtl_deadline(&network) < deadline)
         deadline = pt_net_rtl_deadline(&network);
     if (scc_rx_on() && clock_model.last_ns + 10000000 < deadline)
@@ -1021,6 +1024,7 @@ static uint32_t spr(CPU *c, int n, int wr, uint32_t v) {
 /* Pause at the CPU owner's service point: nothing guest-visible advances (virtual time, TB/DEC through the
  * vtimer offset, devices, audio play head, OHCI frames). Other threads keep finishing their own work (GPU, block I/O);
  * the window may stop the machine while paused. No reset, no GPU epoch change. */
+static void wanted_shot(void);
 static void guest_pause(void) {
     pt_smp_stop_world(); /* the second CPU too: it waits at a block boundary */
     pt_vtime_pause(&vtime, host_ns());
@@ -1031,6 +1035,10 @@ static void guest_pause(void) {
         uint64_t g = pt_event_generation(&wake);
         if (!atomic_load(&pause_request) || atomic_load(&stand_stop))
             break;
+        if (control) { /* a paused machine still answers */
+            pt_control_service(control);
+            wanted_shot();
+        }
         pt_event_wait(&wake, g, 250000000); /* signals change the request without a wake */
     }
     if (devices_enabled)
@@ -1064,13 +1072,125 @@ static void watch_sample(CPU *c, uint64_t now, unsigned ack) {
             (unsigned)clock_model.dec_pending, r[3], f->header, f->words, r[9], (unsigned long long)vsa_busy_reads);
     atomic_store(&watch_event, event);
 }
+static void control_wake(void) {
+    kick(cpu0);
+}
+static void control_pause(int on, uint64_t run_ns) {
+    atomic_store(&run_until, UINT64_MAX);
+    if (!on && run_ns)
+        atomic_store(&run_until, now_ns() + run_ns);
+    atomic_store(&pause_request, on);
+    kick(cpu0);
+}
+static void control_quit(void) {
+    atomic_store(&stand_stop, 1);
+    kick(cpu0);
+}
+/* The address space of the program that ran last. The nanokernel, where a CPU without work is, has another one: there
+ * logical 0 is not low memory. Segments and BATs, noted at the interrupt checks in user state. */
+static struct {
+    uint32_t sr[16], bat[16];
+    int known;
+} program;
+static void program_note(const CPU *c) {
+    if (!control || (c->msr & (MSR_DR | MSR_PR)) != (MSR_DR | MSR_PR))
+        return;
+    memcpy(program.sr, c->sr, sizeof program.sr);
+    memcpy(program.bat, c->spr + 528, sizeof program.bat);
+    program.known = 1;
+}
+static uint32_t program_xlate(CPU *c, uint32_t ea, int store, uint32_t *pa) {
+    int writable, user = (c->msr & (MSR_DR | MSR_PR)) == (MSR_DR | MSR_PR);
+    uint32_t sr[16], bat[16], why;
+    if (user || !program.known)
+        return pt_xlate(c, ea, store, user, pa, &writable);
+    memcpy(sr, c->sr, sizeof sr); /* this CPU stands still */
+    memcpy(bat, c->spr + 528, sizeof bat);
+    memcpy(c->sr, program.sr, sizeof sr);
+    memcpy(c->spr + 528, program.bat, sizeof bat);
+    why = pt_xlate(c, ea, store, 1, pa, &writable);
+    memcpy(c->sr, sr, sizeof sr);
+    memcpy(c->spr + 528, bat, sizeof bat);
+    return why;
+}
+static uint8_t *control_page(CPU *c, const PtControlJob *j, uint32_t at, uint32_t n, int *e) {
+    uint32_t pa = j->address + at;
+    *e = EFAULT;
+    if (!j->physical && program_xlate(c, j->address + at, j->op == PT_CONTROL_WRITE, &pa))
+        return NULL;
+    /* a write drops the code that was translated from there, as a device's does */
+    return pt_ram_use(peripherals.dma[0].ram, pa, n, j->op == PT_CONTROL_WRITE, NULL);
+}
+static int control_job(PtControlJob *j) {
+    CPU *c = j->cpu ? cpu1 : cpu0;
+    char *t = j->text;
+    size_t room = sizeof j->text, n = 0;
+    int e = 0, paused = atomic_load(&pause_request);
+    if (j->op == PT_CONTROL_STATUS) {
+        snprintf(t, room, "{\"ns\": %llu, \"paused\": %s, \"cpus\": %d, \"ram\": %llu, \"speed\": %u, \"pid\": %d}",
+                 (unsigned long long)now_ns(), paused ? "true" : "false", cpu1 ? 2 : 1, (unsigned long long)guest_ram_bytes,
+                 cpu_speed(0), (int)getpid());
+        return 0;
+    }
+    if (j->cpu > 1 || !c)
+        return ENODEV;
+    if (!paused) /* else it is stopped already (guest_pause) */
+        pt_smp_stop_world();
+    if (j->op == PT_CONTROL_REGS) {
+        ppc_fp_settle(c);
+        n += (size_t)snprintf(t + n, room - n,
+                              "{\"pc\": %u, \"lr\": %u, \"ctr\": %u, \"cr\": %u, \"xer\": %u, \"msr\": %u, \"fpscr\": %u, "
+                              "\"srr0\": %u, \"srr1\": %u, \"dar\": %u, \"dsisr\": %u, \"gpr\": [",
+                              c->pc, c->lr, c->ctr, cr_get(c), xer_get(c), c->msr, c->fpscr, c->spr[26], c->spr[27], c->spr[19],
+                              c->spr[18]);
+        for (unsigned i = 0; i < 32; i++)
+            n += (size_t)snprintf(t + n, room - n, "%s%u", i ? ", " : "", c->gpr[i]);
+        n += (size_t)snprintf(t + n, room - n, "], \"fpr\": [");
+        for (unsigned i = 0; i < 32; i++) {
+            uint64_t bits;
+            memcpy(&bits, &c->fpr[i], 8);
+            n += (size_t)snprintf(t + n, room - n, "%s%llu", i ? ", " : "", (unsigned long long)bits);
+        }
+        n += (size_t)snprintf(t + n, room - n, "], \"vr\": [");
+        for (unsigned i = 0; i < 32; i++) {
+            n += (size_t)snprintf(t + n, room - n, "%s\"", i ? ", " : "");
+            for (unsigned k = 0; k < 16; k++)
+                n += (size_t)snprintf(t + n, room - n, "%02x", c->vr[i][k]);
+            n += (size_t)snprintf(t + n, room - n, "\"");
+        }
+        snprintf(t + n, room - n, "]}");
+    } else
+        for (int check = j->op == PT_CONTROL_WRITE; check >= 0 && !e; check--) /* all of it or nothing is written */
+            for (uint32_t at = 0, k; at < j->size && !e; at += k) {
+                k = 4096 - ((j->address + at) & 4095);
+                if (k > j->size - at)
+                    k = j->size - at;
+                uint8_t *p = control_page(c, j, at, k, &e);
+                if (!p)
+                    break;
+                e = 0;
+                if (j->op == PT_CONTROL_READ)
+                    memcpy(j->bytes + at, p, k);
+                else if (!check)
+                    memcpy(p, j->bytes + at, k);
+            }
+    if (!paused)
+        pt_smp_start_world();
+    return e;
+}
 /* Called by the CPU at interrupt checks: pauses for the window, ends the run at --seconds, advances the clock and
  * devices, and returns the pending external or decrementer interrupt. */
 static uint32_t irq(CPU *c, uint32_t ack) {
     if (atomic_load(&pause_request) && !atomic_load(&stand_stop))
         guest_pause();
+    pt_control_service(control);
     timebase_gate();
     uint64_t now = now_ns();
+    if (now >= atomic_load_explicit(&run_until, memory_order_relaxed)) {
+        atomic_store(&run_until, UINT64_MAX);
+        atomic_store(&pause_request, 1);
+        atomic_store_explicit(&c->irq, 1, memory_order_release);
+    }
     pt_clock_update(&clock_model, now);
     if (now >= end_ns)
         c->halted = 1;
@@ -1196,17 +1316,7 @@ static uint32_t irq(CPU *c, uint32_t ack) {
         shot();
         shot_at += shot_period;
     }
-    char *wanted = atomic_exchange(&user_shot.want, NULL);
-    if (wanted) { /* the window's screenshot: the same frame into its directory */
-        const char *dir = shot_dir;
-        unsigned n = shot_n;
-        shot_dir = wanted;
-        shot_n = 0;
-        shot();
-        shot_dir = dir;
-        shot_n = n;
-        atomic_store(&user_shot.done, wanted);
-    }
+    wanted_shot();
     if (nvram.store && now >= nvram_at) {
         int e = pt_nvram_service(&nvram);
         if (e && e != EAGAIN)
@@ -1285,6 +1395,7 @@ static void pace_reserve(unsigned percent) {
     fprintf(stderr, "ptolemy: CPU %d reserves its %u%% of a core%s\n", pt_smp_self(), percent, r ? ": refused" : "");
 }
 static uint32_t paced_irq(CPU *c, uint32_t ack) {
+    program_note(c);
     int second = c == cpu1;
     PtCpuPace *p = &pace[second];
     PtEvent *e = second ? &wake1 : &wake;
@@ -1458,6 +1569,20 @@ static void radeon_shot(void) {
         }
     }
     pt_radeon_frame_release(radeon, &f);
+}
+static void shot(void);
+static void wanted_shot(void) { /* the window's or the control socket's screenshot: the same frame into its directory */
+    char *wanted = atomic_exchange(&user_shot.want, NULL);
+    if (!wanted)
+        return;
+    const char *dir = shot_dir;
+    unsigned n = shot_n;
+    shot_dir = wanted;
+    shot_n = 0;
+    shot();
+    shot_dir = dir;
+    shot_n = n;
+    atomic_store(&user_shot.done, wanted);
 }
 static void shot(void) {
     if (voodoo_enabled && voodoo_shows())
@@ -3475,7 +3600,9 @@ static int machine(void) {
         c->env_hypercall = private_call;
     const char *control_path = getenv("PT_CONTROL");
     if (control_path && *control_path && devices_enabled) {
-        control = pt_control_open(control_path, &peripherals.input, &user_shot, pt_devices_input_busy);
+        PtControlHost host = {&peripherals.input, &user_shot, pt_devices_input_busy, control_wake, control_job,
+                              control_pause,      cpu_speed,  media_change,          control_quit};
+        control = pt_control_open(control_path, &host);
         fprintf(stderr, "ptolemy: control socket %s%s%s\n", control_path, control ? "" : ": ", control ? "" : strerror(errno));
     }
     pthread_t thread, second;
