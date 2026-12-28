@@ -27,6 +27,7 @@ def machines():
 
 def machine(a):
     """The machine a call names; without a name the only one that runs. Its connection stays."""
+    if a.get('machine') in started: return started[a['machine']]
     now = {str(m.path): m for m in machines()}
     for path, m in now.items():
         if path in known: known[path].name, known[path].ssh_port, known[path].note = m.name, m.ssh_port, m.note
