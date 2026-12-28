@@ -35,7 +35,9 @@ ram = 1536
 - `mac.shutdown()` and then `mac.save_disk('new-base.img')` keep a disk that was set up, for others to start from.
 - `new_disk(path, megabytes, name, folder)` makes an HFS+ image with files on it; `mac.insert(path, usb=True)` puts it into a
   running Mac.
-- `attach('Mac OS 9')` operates a machine of the app that has "Allow automation" on.
+- `attach('Mac OS 9')` takes control of a machine that runs already: the app's, or one that another program started. It runs on
+  when you are done, with nothing held down and not paused. The person at its window can use it at the same time, so the pointer
+  is shared. "Allow automation" in a machine's settings, on unless you turn it off, decides at its start whether this works.
 
 ## What a machine can do
 

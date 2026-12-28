@@ -87,6 +87,21 @@ def test_a_disk_of_its_own(shared_mac, tmp_path):
     finally: shared_mac.eject(usb=True)
 
 
+def test_taken_over(shared_mac):
+    """Another program takes control of a machine that runs, and is killed with it paused and a key held: it runs on."""
+    m = shared_mac
+    code = (f'import ptolemy, time; m = ptolemy.attach({str(m.path)!r}); assert m.screen().width == m.read(0, 1)[0] * 0 + {m.screen().width}; '
+            'm.move(300, 300); m.ask("key 225 1"); m.pause(); print("mine", flush=True); time.sleep(60)')
+    p = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
+    assert p.stdout.readline() == 'mine\n' and m.status()['paused']
+    p.kill(); p.wait(); m.wait(lambda: not m.status()['paused'], 5)
+    assert (m.u16(0x832), m.u16(0x830)) == (300, 300) and m.run('echo on').stdout == 'on\n'
+    m.wait(lambda: not m.read(0x174, 16).strip(b'\0'), 5, 'the key to be up')  # KeyMap
+    with ptolemy.attach(str(m.path)) as again: again.status()
+    assert m.running
+    with pytest.raises(ptolemy.Refused, match='not started by this library'): again.stop()
+
+
 @pytest.mark.mac(cpus=1, ram=512)
 def test_throwaway(mac, start_mac):
     """What one machine writes is not there for the next one, and nothing stays behind."""

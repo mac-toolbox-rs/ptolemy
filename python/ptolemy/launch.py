@@ -161,14 +161,15 @@ def machines(ssh_config=None, ssh_host='mac', ssh_port=None):
             found.append(Machine(r['control'], r['name'], r.get('port'), r.get('ssh_config') or None, r.get('ssh_host', 'mac'), run=f))
     for name, (folder, i) in installed().items():
         path = SOCKETS / f'{folder.stem[:8].lower()}.control'
-        note = '' if i.get('automation') else 'turn on "Allow automation" in its settings and start it again'
+        note = 'turn on "Allow automation" in its settings and start it again' if i.get('automation') is False else ''
         found.append(Machine(path, name, ssh_port or i.get('sshPort'), ssh_config, ssh_host,
-                             note=note or ('' if path.exists() else 'it is not running, or was started before automation was allowed')))
+                             note=note or ('' if path.exists() else 'it is not running, or an older Ptolemy started it')))
     return found
 
 
 def attach(name=None, ssh_config=None, ssh_host='mac'):
-    """A machine that runs, by its name or its control socket; without either the only one."""
+    """Takes control of a machine that runs, by its name or its control socket; without either the only one. It runs on
+    afterwards, with no key or button held and not paused, whoever started it."""
     if name and '/' in str(name): return Machine(name, ssh_config=ssh_config, ssh_host=ssh_host)
     here = [m for m in machines(ssh_config, ssh_host) if (m.name == name if name else m.path.exists())]
     if len(here) == 1: return here[0]

@@ -29,7 +29,7 @@ applications' own event loops stay on one at a time, as on the real machine. Wha
   is busy or idle. Mac OS 9 is told the chosen clock. Measured on an M2 only; the shares of other chips are estimates.
 - Starting with a low CPU Speed no longer waits for seconds in Mac OS 9's timer calibration.
 - **SSH Port** in a machine's settings lets programs on this Mac connect to the machine's port 22 (at 127.0.0.1 only).
-- **Allow automation** lets your programs operate the machine. [python/](python/README.md) is a library for scripts and tests:
+- Your programs can operate a machine that runs, unless **Allow automation** is off in its settings. [python/](python/README.md) is a library for scripts and tests:
   throwaway machines on copies of a disk, screen, keys, memory, registers and time, with a guard against starting more than
   this Mac can carry. `tools/mcp.py` is an MCP server with the same abilities for assistants such as Claude.
 

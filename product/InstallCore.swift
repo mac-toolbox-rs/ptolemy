@@ -1292,7 +1292,8 @@ struct Installation: Codable {
     var webGateway: Bool? = nil  // the web gateway for old browsers (PT_WEB, Antikythera; GitHub #27); nil: gateway's default
     var cpuSpeed: Int? = nil  // CPU Speed from the start, 1-99 percent (PT_CPU_SPEED; owner 15.12: Zork Nemesis plays at about 35); nil: full
     var sshPort: Int? = nil  // this port of 127.0.0.1 reaches the machine's SSH server, its port 22 (PT_NET_FORWARD); nil: closed
-    var automation: Bool? = nil  // programs of this user may see the screen and send input (PT_CONTROL, tools/mcp.py); nil: no
+    var automation: Bool? = nil  // programs of this user may see the screen and send input (PT_CONTROL, tools/mcp.py); nil: yes
+    var automated: Bool { automation ?? true }
     var displayProfile: String { profile ?? (display == nil ? "window" : "custom") }
     var card: String { gpu ?? gpuChoices(self)[0].id }
     /// The web gateway: on for the Mac systems, whose old browsers it serves; off for a machine without a system.

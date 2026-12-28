@@ -334,10 +334,11 @@ func productSelfTest() throws {
     let mddEnvironment = resources.environment(.ready, mdd)
     var reached = mdd
     reached.sshPort = 2222
-    reached.automation = true
+    let byDefault = reached.automated
+    reached.automation = false
     let kept = try JSONDecoder().decode(Installation.self, from: JSONEncoder().encode(reached))
     try check(
-        kept.sshPort == 2222 && kept.automation == true && resources.environment(.ready, reached)["PT_NET_FORWARD"] == "2222:22"
+        kept.sshPort == 2222 && byDefault && !kept.automated && resources.environment(.ready, reached)["PT_NET_FORWARD"] == "2222:22"
             && resources.environment(.installer, reached)["PT_NET_FORWARD"] == nil && mddEnvironment["PT_NET_FORWARD"] == nil,
         "An SSH port reaches the engine of an installed machine")
     reached.networkMode = .off

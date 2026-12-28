@@ -703,7 +703,7 @@ final class PtolemyApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDra
                         ? item.installer : optical.map { $0.device.replacingOccurrences(of: "/dev/disk", with: "/dev/rdisk") })
             child.environment = resources.environment(item.phase, item, screen: hostScreen(item.screenName))
             child.environment?["PT_CONTROL"] = nil
-            if item.phase == .ready && item.automation == true {  // the engine makes the folder too late for this
+            if item.phase == .ready && item.automated {  // the engine makes the folder too late for this
                 let socket = controlSocket(folder)
                 try FileManager.default.createDirectory(
                     at: socket.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -848,7 +848,7 @@ final class PtolemyApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDra
                     return
                 }
                 item.sshPort = Int(port)  // empty: closed
-                item.automation = automation.state == .on ? true : nil
+                item.automation = automation.state == .on ? nil : false
                 self.work {
                     if size > item.diskGiB {
                         self.state(PT("Growing a cloned disk; keeping a recovery copy…"))

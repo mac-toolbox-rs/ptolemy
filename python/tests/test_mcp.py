@@ -59,8 +59,9 @@ def test_a_machine(request):
         assert size['text'] == '1024 x 768' and base64.b64decode(picture['data'])[:4] == b'\x89PNG'
         c.call('pause', machine='by mcp'); r = c.call('registers', machine='by mcp'); assert 'pc=' in r and r == c.call('registers', machine='by mcp')
         a = c.call('memory', machine='by mcp', address='910', size=32); assert a.startswith('00000910  '); c.call('resume', machine='by mcp')
-        c.call('click', machine='by mcp', x=450, y=330); c.call('type', machine='by mcp', text='echo Typed > /tmp/t\n')
-        assert c.call('run', machine='by mcp', command='sleep 1; cat /tmp/t').startswith('Typed')
+        if 'Terminal' in a:  # the front program's name; elsewhere there is no window to type into
+            c.call('click', machine='by mcp', x=450, y=330); c.call('type', machine='by mcp', text='echo Typed > /tmp/t\n')
+            assert c.call('run', machine='by mcp', command='sleep 1; cat /tmp/t').startswith('Typed')
         assert 'There is a machine named' in c.call('start', error=True, name='by mcp')
         c.call('stop', name='by mcp'); assert 'by mcp' not in c.call('machines')
     finally: c.close()

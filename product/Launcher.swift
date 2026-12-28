@@ -1233,7 +1233,7 @@ func settingsAlert(_ item: Installation) -> (
     let door = NSStackView(views: [ssh, local])
     door.spacing = 6
     let automation = NSButton(checkboxWithTitle: PT("Allow automation"), target: nil, action: nil)
-    automation.state = item.automation == true ? .on : .off
+    automation.state = item.automated ? .on : .off
     automation.toolTip = PT("Programs that run as you, such as an MCP server, can see this machine's screen and use its mouse and keyboard.")
     let disk = NSTextField(string: String(item.diskGiB))
     disk.widthAnchor.constraint(equalToConstant: 64).isActive = true
