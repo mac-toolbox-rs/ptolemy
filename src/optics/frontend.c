@@ -426,7 +426,7 @@ int optics_trace(void) {
 /* OPTICS_REG_LOG=FILE (development): while FILE.on exists (polled every 50 ms), one line per write to the SURFACE and 2D
  * registers (0x0b00..0x0b8c, 0x1400..0x1707 without scratch), per blit with its resolved operands and per 3D draw with
  * RB3D_COLOROFFSET0/PITCH0 and TX_OFFSET/FORMAT0..2 of each enabled unit, per 3D register write (0x1c00..0x4fff: from
- * 0x1c00 the R200's colour target, depth and PP registers) and CPU read (0x2000..0x4fff), per refused packet3 with its
+ * 0x1c00 the R200's colour target, depth and PP registers) and CPU read (0x2000..0x4fff), per 2D packet3 and per refused packet3 with its
  * words, and for the first 64 refused and 64 executed R200 draws the state they saw ("r200" line);
  * host monotonic seconds; at most 2000000 lines.
  * SURFACE and memory-controller/GART writes (MC_FB/AGP_LOCATION, AGP_BASE, AIC, PCIGART_PT_BASE; rare) are logged from the start. Returns the stream with the time stamp written, or NULL. */
@@ -1221,7 +1221,7 @@ static int blit_reference(PtRadeon *d, uint32_t gmc, unsigned bpp, uint32_t w, u
             ok = gpu_copy(d, (uint64_t)soff + (uint64_t)(sy + y) * spitch + (uint64_t)sx * bpp, m + size + y * row,
                           row, 0);
     }
-    ok = ok && !pt_gui2d_write(&g, (PtGui2dMemory){m, 2 * size, !exact_2d()}, DST_HEIGHT_WIDTH, h << 16 | w, &dirty);
+    ok = ok && !pt_gui2d_write(&g, (PtGui2dMemory){m, 2 * size, !exact_2d() && !d->r200}, DST_HEIGHT_WIDTH, h << 16 | w, &dirty);
     for (int y = 0; ok && y < dirty.height; y++) {
         size_t at = (size_t)(dirty.y + y) * row + (size_t)dirty.x * bpp, n = (size_t)dirty.width * bpp;
         ok = gpu_copy(d, (uint64_t)doff + (uint64_t)(dy + dirty.y + y) * dpitch + (uint64_t)(dx + dirty.x) * bpp,
@@ -1328,7 +1328,7 @@ static void blit(PtRadeon *d, int cp_rectangle) {
         gmc &= ~8u;
     }
     int copy = rop == 0xcc && src_source == 2, fill = (rop == 0xf0 && brush == 13) || rop == 0x00 || rop == 0xff;
-    if (!bpp || !w || !h || !(copy || fill) || (gmc & 0xc) || (swap && bpp != 4 && !(swap == 1 && bpp == 2)) ||
+    if (!bpp || !w || !h || !(copy || fill) || (gmc & 0xc) || pt_gui2d_compares(&d->g2d) || (swap && bpp != 4 && !(swap == 1 && bpp == 2)) ||
         (d->reg[DP_WRITE_MASK / 4] != 0xffffffffu && bpp == 4)) {
         if (bpp && src_source != 3 && !swap &&
             blit_reference(d, gmc, bpp, w, h, dx, dy, sx, sy, doff, dpitch, soff, spitch, def, cp_rectangle))
@@ -2332,10 +2332,11 @@ static int paint_multi(PtRadeon *d, const PtR2Pm4Packet *p) {
  *   one stream of bits across the rows (a 16x16 mask is 8 words), each word swapped, bit 31 first (an icon mask's rows
  *   come out round only so), foreground and background (datatype 0) or the foreground over the destination (1). ATI's
  *   scissor words carry left and right only (top and bottom 0): a scissor without rows clips no rows;
- * - 9Ch CNTL_TRANS_BITBLT: GMC, SRC_PITCH_OFFSET, DST_PITCH_OFFSET, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_MASK, then as
+ * - 9Ch CNTL_TRANS_BITBLT: GMC, SRC_PITCH_OFFSET, DST_PITCH_OFFSET, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_CLR_DST, then as
  *   in 9Bh x << 16 | y source and destination and w << 16 | h (the startup screen's extension icons land in a row at
  *   y 728, 40 apart). CLR_CMP_CNTL 01000004 (source, equal): a source pixel equal to the colour under the mask is
- *   skipped. At 16 bits as well: Combat Mission's text over its 3D view (GMC 42cc33f3, key 0, 8x1 rows; 34 packets refused
+ *   skipped. The mask is the register's, which the driver writes just before the packet: ff000000 for an icon, whose
+ *   alpha is its mask, so that a white pixel of its background is skipped as well. At 16 bits as well: Combat Mission's text over its 3D view (GMC 42cc33f3, key 0, 8x1 rows; 34 packets refused
  *   in a session of the owner's, 7.12).
  * 94h and 9Ch take any ROP3 of source and destination (QuickDraw's srcOr, srcXor, srcBic, notSrc... in MacBench's
  * CopyBits tests; before c241 only CCh, the rest dropped unseen). DP_WRITE_MASK applies unless GMC bit 30 (an icon's colour goes in under 00ffffff, its mask kept in the alpha). Anything
@@ -2393,7 +2394,7 @@ static int cntl_2d(PtRadeon *d, const PtR2Pm4Packet *p) {
         if ((br >> 16 & 0x3fff) > (tl >> 16 & 0x3fff))
             ct = tl >> 16 & 0x3fff, cb = br >> 16 & 0x3fff;
     }
-    uint32_t full = bpp == 4 ? 0xffffffffu : (1u << 8 * bpp) - 1, mask = (g & (1u << 30)) ? full : d->reg[DP_WRITE_MASK / 4] & full;
+    uint32_t full = bpp == 4 ? 0xffffffffu : (1u << 8 * bpp) - 1, mask = (g & (1u << 30)) ? full : d->g2d.write_mask & full;
     uint8_t *row = NULL, *srcbuf = NULL;
     int ok = 0;
     if (!dp)
@@ -2470,9 +2471,9 @@ static int cntl_2d(PtRadeon *d, const PtR2Pm4Packet *p) {
         }
         d->stats.blit_bytes += (uint64_t)(x1 - x0) * h * bpp;
         ok = 1;
-    } else { /* CLR_CMP_CNTL, its colour and mask, then rectangles */
-        uint32_t cmp, ref, cm;
-        if (!sp || !cntl_word(p, &k, &cmp) || !cntl_word(p, &k, &ref) || !cntl_word(p, &k, &cm) || cmp != 0x01000004u ||
+    } else { /* CLR_CMP_CNTL, its colours (the destination's is not used), then rectangles */
+        uint32_t cmp, ref, unused, cm = d->g2d.cmp_mask;
+        if (!sp || !cntl_word(p, &k, &cmp) || !cntl_word(p, &k, &ref) || !cntl_word(p, &k, &unused) || cmp != 0x01000004u ||
             k >= p->words || (p->words - k) % 3)
             return 0;
         for (ok = 1; ok && k < p->words;) {
@@ -3189,6 +3190,15 @@ static int execute(PtRadeon *d, const PtR2Pm4Packet *p) {
     d->stats.packets++;
     if (p->type == 2 || (p->type == 3 && p->opcode == 0x10))
         return 0; /* filler, NOP */
+    FILE *two_d = p->type == 3 && ((p->opcode >= 0x91 && p->opcode <= 0x9c) || p->opcode == 0x1b) ? reg_log(0) : NULL;
+    if (two_d) { /* OPTICS_REG_LOG: a 2D packet's words, up to 96, before it runs */
+        fprintf(two_d, "p3 %02x %u words:", p->opcode, p->words);
+        for (uint32_t i = 0, v = 0; i < p->words && i < 96; i++) {
+            pt_r2_pm4_word(p, i, &v);
+            fprintf(two_d, " %08x", v);
+        }
+        fputc('\n', two_d);
+    }
     if (p->type == 3 && (p->opcode == 0x9b || p->opcode == 0x1b || p->opcode == 0x92)) {
         /* CNTL_BITBLT (0x92) is one rectangle in 0x9B's layout: Leopard's Preview scrolls its window with it, inside one
          * surface (t847). Diagnostic switch OPTICS_BITBLT_MULTI=0 refuses 0x9B/0x1B/0x92. */
@@ -3200,8 +3210,12 @@ static int execute(PtRadeon *d, const PtR2Pm4Packet *p) {
         if (on && bitblt_multi(d, p))
             return 0;
     }
-    if (p->type == 3 && (p->opcode == 0x91 || p->opcode == 0x94 || p->opcode == 0x9c) && cntl_2d(d, p))
-        return 0; /* CNTL_PAINT, CNTL_HOSTDATA_BLT, CNTL_TRANS_BITBLT (Mac OS 9's ATI Graphics Accelerator) */
+    if (p->type == 3 && (p->opcode == 0x91 || p->opcode == 0x94 || p->opcode == 0x9c) && cntl_2d(d, p)) {
+        uint32_t gmc = 0; /* CNTL_PAINT, CNTL_HOSTDATA_BLT, CNTL_TRANS_BITBLT (Mac OS 9's ATI Graphics Accelerator) */
+        pt_r2_pm4_word(p, 0, &gmc);
+        pt_gui2d_reset_compare(&d->g2d, gmc); /* after it ran: a 9Ch goes by the compare mask written before it */
+        return 0;
+    }
     if (p->type == 3 && p->opcode == 0x9a) { /* CNTL_PAINT_MULTI, under the same diagnostic switch */
         const char *v = getenv("OPTICS_BITBLT_MULTI");
         if ((!v || atoi(v) != 0) && paint_multi(d, p))

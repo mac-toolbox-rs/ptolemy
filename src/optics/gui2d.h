@@ -20,13 +20,16 @@ typedef struct {
 typedef struct {
     PtGui2dSurface dst, src, def;
     uint32_t datatype, mix, direction, brush_xy, brush[64], brush_fg, brush_bg, src_fg, src_bg;
-    uint32_t write_mask, cmp, cmp_src, cmp_dst, cmp_mask; /* in effect: the registers under GMC bits 28 and 30 */
-    uint32_t gmc, cmp_reg, write_mask_reg, cmp_mask_reg;   /* as written */
+    uint32_t write_mask, cmp, cmp_src, cmp_dst, cmp_mask;
     uint32_t dst_xy, src_xy, extent, clip_tl, clip_br, src_br, default_br;
     uint32_t *host; /* Caller-owned staging, in register words; disjoint from VRAM. */
     size_t capacity, needed, used;
 } PtGui2d;
 void pt_gui2d_init(PtGui2d *, uint32_t *staging, size_t words);
+/* What writing GMC (DP_GUI_MASTER_CNTL, or a packet's) does to the colour compare and the masks. */
+void pt_gui2d_reset_compare(PtGui2d *, uint32_t gmc);
+/* Whether a colour compare is on that can keep pixels as they are. */
+int pt_gui2d_compares(const PtGui2d *);
 /* One decoded 32-bit register write. A nonempty dirty box describes committed pixel changes.
  * A host command commits only once its whole stream is present. Keep VRAM and staging stable until then. */
 int pt_gui2d_write(PtGui2d *, PtGui2dMemory, unsigned reg, uint32_t value, PtGui2dRect *dirty);

@@ -161,7 +161,7 @@ static void mask_and_key(void) {
     wr(0x16c8, (0xcc << 16) | (2 << 8));
     wr(0x15c4, 0xa0);
     wr(0x15cc, 0xf0);
-    wr(0x15c0, (1u << 24) | 5);
+    wr(0x15c0, (1u << 24) | 4);
     wr(0x16cc, 0x0f);
     wr(0x143c, xy(2, 1));
     expected[1] = 0x37;
@@ -178,6 +178,34 @@ static void mask_and_key(void) {
     assert(vram[1024] == 0xce && vram[1024 + 4] == 0x35 && vram[1024 + 4 * 64] == 0x35);
 }
 
+/* CLR_CMP_CNTL 03000505, written after a GMC that clears the compare: the background and the highlight colour change
+ * places, a text pixel stays, and the same again restores them. A GMC written after it switches the compare off. */
+static void highlight(void) {
+    for (unsigned bytes = 1; bytes <= 4; bytes *= 2)
+        for (int big = 0; big < 2; big++) {
+            const uint32_t back = 0xffffff, light = 0x97a1de, text = 0, full = bytes == 4 ? ~0u : (1u << 8 * bytes) - 1;
+            const uint32_t before[4] = {back, text, light, back}, after[4] = {light, text, back, light};
+            setup(big);
+            for (unsigned i = 0; i < 4; i++)
+                encode(vram + bytes * i, bytes, big, before[i] & full);
+            for (int again = 0; again < 3; again++) {
+                memcpy(expected, vram, sizeof vram);
+                for (unsigned i = 0; i < 4; i++)
+                    encode(expected + bytes * i, bytes, big, (again == 2 ? light : again ? before[i] : after[i]) & full);
+                wr(0x15c0, 0x03000505);
+                wr(0x146c, gmc(bytes == 1 ? 2 : bytes == 2 ? 4 : 6, 13, 0, 3, 0xf0) | 5u << 28);
+                if (again < 2)
+                    wr(0x15c0, 0x03000505);
+                wr(0x15c4, light);
+                wr(0x15c8, back);
+                wr(0x15cc, 0x00ffffff);
+                wr(0x1478, back);
+                wr(0x147c, light);
+                wr(0x143c, xy(4, 1));
+                assert(!memcmp(vram, expected, sizeof vram));
+            }
+        }
+}
 static void narrow_brush_and_upload(void) {
     for (unsigned bytes = 1; bytes <= 2; bytes++) {
         setup(1);
@@ -249,8 +277,9 @@ int main(void) {
     patterns_clip();
     host_stream();
     mask_and_key();
+    highlight();
     narrow_brush_and_upload();
     bounds();
-    puts("PASS GUI2D: 2048 ROP/depth/endian cases, overlap, patterns, key, clipping, host streams, transactional bounds.");
+    puts("PASS GUI2D: 2048 ROP/depth/endian cases, overlap, patterns, key, highlighting, clipping, host streams, transactional bounds.");
     return 0;
 }

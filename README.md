@@ -27,6 +27,8 @@ applications' own event loops stay on one at a time, as on the real machine. Wha
   for a task that became ready, and it could lose its timer.
 - CPU Speed counts clock cycles and reserves its share of a core, so that a limited machine keeps its speed when the Mac
   is busy or idle. Mac OS 9 is told the chosen clock. Measured on an M2 only; the shares of other chips are estimates.
+- Mac OS 9 on the Radeon draws icons without a white box behind them, and selected text can be read: the card's colour
+  compare works as ATI's driver uses it.
 - Starting with a low CPU Speed no longer waits for seconds in Mac OS 9's timer calibration.
 - **SSH Port** in a machine's settings lets programs on this Mac connect to the machine's port 22 (at 127.0.0.1 only).
 - Your programs can operate a machine that runs, unless **Allow automation** is off in its settings. [python/](python/README.md) is a library for scripts and tests:

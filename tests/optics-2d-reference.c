@@ -89,7 +89,7 @@ int main(void) {
     wr(0x15c4, shadow[0x1000 + 3 * 256 + 4 * 4] << 24 | shadow[0x1000 + 3 * 256 + 4 * 4 + 1] << 16 |
                        shadow[0x1000 + 3 * 256 + 4 * 4 + 2] << 8 | shadow[0x1000 + 3 * 256 + 4 * 4 + 3]);
     wr(0x15cc, 0xffffffff);
-    wr(0x15c0, 1u << 24 | 5);
+    wr(0x15c0, 1u << 24 | 4);
     wr(0x16cc, 0x7fffffff); /* a mask, so the fast path leaves the copy to the reference engine */
     wr(0x1434, 3u << 16 | 2);
     wr(0x1438, 12u << 16 | 20);
@@ -115,10 +115,15 @@ int main(void) {
     wr(0x16e0, 0x12220020);
     wr(0x146c, 0x52f036d2);
     wr(0x147c, 0x00123456);
-    wr(0x15c0, 0x03000505); /* the compare the accelerator left (select 3, NE), written after GMC: bit 28 disables it */
+    wr(0x15c0, 0x03000505); /* highlighting (gui2d.c), written after GMC, whose bit 28 clears only what was there before */
+    wr(0x15c4, 0x00123456);
+    wr(0x15c8, 0x00c0ffee); /* the background: the fill before this one put it there */
+    wr(0x15cc, 0x00ffffff);
+    wr(0x1478, 0x00c0ffee);
     wr(0x1438, 9u << 16 | 3);
     wr(0x143c, 7u << 16 | 21);
-    same("PATCOPY as MacBench sends it");
+    same("highlighting as MacBench sends it");
+    assert(shadow[0x3000 + 9 * 256 + 3 * 4 + 3] == 0x56);
     pt_radeon_close(d);
     puts("PASS: raster operations, pattern brush, clipping, write mask and colour key and a fill with an unused source match the reference engine");
     return 0;

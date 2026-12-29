@@ -9,10 +9,12 @@
  *     (y + BRUSH_Y) & 7 (c241);
  *   - refused, the picture untouched: a ROP that needs a source, a pattern of colours;
  * and ROP3s of source and destination (QuickDraw's CopyBits modes, c241) in HOSTDATA_BLT (94h), TRANS_BITBLT (9Ch) and
- * BITBLT_MULTI (9Bh): 66h, 99h, 33h; at 16 bits and in 256 colours (8 bits) as well. */
+ * BITBLT_MULTI (9Bh): 66h, 99h, 33h; at 16 bits and in 256 colours (8 bits) as well;
+ *   - an icon and selected text, each as the Accelerator's whole sequence. */
 #include "frontend.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 enum {
     RING = 0x800000,
@@ -40,6 +42,62 @@ static void send(const uint32_t *w, unsigned n) {
 static uint32_t at(const uint8_t *p, unsigned x, unsigned y) {
     const uint8_t *b = p + y * PITCH + x * 4;
     return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+}
+/* Two sequences of the Accelerator's on a Radeon 9000, 32 bits, as Mac OS 9.2.1 sent them.
+ * - An icon of the Apple menu: its mask into all bits of a scratch surface (94h, one bit a pixel), its colours over that
+ *   without the alpha (DP_WRITE_MASK 00ffffff), then the pixels whose alpha is not 0 to the screen: CLR_CMP_MASK
+ *   ff000000, 9Ch with the colours 0 and ffffffff. The background is white: it must not be drawn.
+ * - Selected text: the background and the highlight colour change places, the text stays, twice. */
+static void icon_and_highlight(void) {
+    static uint8_t ram[4096], was[PITCH * ROWS], got[PITCH * ROWS];
+    PtRadeonConfig c = {.ram = {ram, sizeof ram, NULL}};
+    OpticsFrontendStats stats;
+    const uint32_t po = (PITCH / 64) << 22 | DST >> 10, scratch = 1u << 22 | (DST + 0x10000) >> 10;
+    setenv("PT_RADEON_ID", "4966", 1);
+    assert(!pt_radeon_create(&d, &c));
+    ring = 0;
+    memset(was, 0x5a, sizeof was);
+    assert(optics_frontend_gpu_write(d, DST, was, sizeof was));
+    wr(0x700, RING);
+    wr(0x704, 9);
+    /* 4x1: outside, white inside, black inside, outside */
+    const uint32_t shape[] = {0xc0099400, 0x53cc06fa, scratch, 0, 1u << 16 | 4u, 0xffffffff, 0, 0, 1u << 16 | 4u, 1, 0x00000060};
+    const uint32_t colours[] = {0xc00c9400, 0x13cc36fa, scratch, 0, 1u << 16 | 4u, 0, 0, 0, 1u << 16 | 4u, 4,
+                                0xffffff00, 0xffffff00, 0x00000000, 0xffffff00};
+    const uint32_t icon[] = {0xc0089c00, 0x42cc36f3, scratch, po, 0x01000004, 0, 0xffffffff, 0, 5u << 16 | 3u, 4u << 16 | 1u};
+    send(shape, 11);
+    wr(0x16cc, 0x00ffffff);
+    send(colours, 14);
+    wr(0x15cc, 0xff000000);
+    send(icon, 10);
+    wr(0x15c0, 0);
+    assert(optics_frontend_gpu_read(d, DST, got, sizeof got));
+    for (unsigned y = 0; y < ROWS; y++)
+        for (unsigned x = 0; x < 64; x++)
+            assert(at(got, x, y) == (y == 3 && x == 6 ? 0xffffffffu : y == 3 && x == 7 ? 0xff000000u : 0x5a5a5a5au));
+
+    const uint32_t back = 0x00ffffff, light = 0x0097a1de;
+    const uint32_t page[] = {0xc0049100, 0x52f036d2, po, back, 0, 16u << 16 | 64u};
+    const uint32_t text[] = {0xc0049100, 0x52f036d2, po, 0, 4u << 16 | 10u, 9u << 16 | 12u};
+    send(page, 6);
+    send(text, 6);
+    for (int again = 0; again < 2; again++) {
+        wr(0x16cc, 0x00ffffff); /* left by the icon */
+        const uint32_t set[][2] = {{0x146c, 0x52f036d2}, {0x142c, po},    {0x15c0, 0x03000505}, {0x15c4, light},
+                                   {0x15c8, back},       {0x15cc, back},  {0x1478, back},       {0x147c, light},
+                                   {0x1438, 2u << 16 | 8u}, {0x143c, 10u << 16 | 20u}, {0x15c0, 0}};
+        for (unsigned i = 0; i < sizeof set / sizeof set[0]; i++)
+            wr(set[i][0], set[i][1]);
+        assert(optics_frontend_gpu_read(d, DST, got, sizeof got));
+        for (unsigned y = 0; y < ROWS; y++)
+            for (unsigned x = 0; x < 64; x++) {
+                int letter = x >= 10 && x < 12 && y >= 4 && y < 9, in = x >= 8 && x < 28 && y >= 2 && y < 12;
+                assert((at(got, x, y) & back) == (letter ? 0 : in && !again ? light : back));
+            }
+    }
+    optics_frontend_stats(d, &stats);
+    assert(!stats.packets_refused && !stats.blits_refused);
+    pt_radeon_close(d);
 }
 int main(void) {
     static uint8_t ram[4096], was[PITCH * ROWS], got[PITCH * ROWS];
@@ -214,7 +272,8 @@ int main(void) {
     optics_frontend_stats(d, &stats);
     assert(stats.blits == 15 && stats.packets_refused == 2);
     pt_radeon_close(d);
+    icon_and_highlight();
     puts("PASS: CNTL_PAINT solid, patterns (grey with ROP 50h and back, rows and bits, with a background, from an "
-         "origin), refusals; HOSTDATA_BLT, CNTL_PAINT and TRANS_BITBLT at 16 bits; ROP3s of source and destination in 94h, 9Ch and 9Bh; 256 colours");
+         "origin), refusals; HOSTDATA_BLT, CNTL_PAINT and TRANS_BITBLT at 16 bits; ROP3s of source and destination in 94h, 9Ch and 9Bh; 256 colours; an icon with its mask in the alpha; selected text");
     return 0;
 }
