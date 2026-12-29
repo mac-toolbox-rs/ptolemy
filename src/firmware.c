@@ -59,12 +59,13 @@ uint64_t pt_hv_cntvct(void);
 void pt_hv_vtimer_shift(uint64_t ns);
 static PtClock clock_model;
 /* The second G4 (PT_CPUS=2, machine()): its CPU structure, the event that ends its sleep, its decrementer (clock1; the
- * timebase is one, clock_model's). It stays in reset until the kernel pulses its line on KeyLargo (smp_gpio). CPU 0 keeps
+ * timebase is one, clock_model's). It stays in reset until the kernel pulses its line on KeyLargo (smp_gpio); a later pulse
+ * is a system reset again (cpu1_reset), which is how Mac OS 9 takes a CPU that it stopped back into use. CPU 0 keeps
  * the devices: only its interrupt check services them. Everything here is under the CPUs' lock (epicycle/smp.h). */
 static CPU *cpu0, *cpu1;
 static PtEvent wake1;
 static PtClock clock1;
-static _Atomic int cpu1_go, machine_stop, tb_want = 1;
+static _Atomic int cpu1_go, cpu1_held, cpu1_reset, machine_stop, tb_want = 1;
 static _Atomic uint64_t alarm1_ns = UINT64_MAX; /* CPU 1's earliest deadline in host time */
 static int tb_on = 1;
 static uint64_t tb_held; /* the timebase while KeyLargo holds it (tb_on = 0) */
@@ -980,8 +981,18 @@ static void timebase_gate(void) {
  * second CPU's soft reset - startCPU writes 4 (the line driven low), then 0 - and 0x73 the timebase gate. This is in
  * the middle of the writer's block: the gate is acted on at its next interrupt check. */
 static void smp_gpio(CPU *c, uint32_t offset, uint8_t v) {
-    if (offset == 0x5c && !(v & 4) && !atomic_exchange(&cpu1_go, 1))
-        pt_event_signal(&wake1);
+    if (offset == 0x5c) {
+        int released = !(v & 4) && atomic_exchange(&cpu1_held, 0);
+        if (v & 4)
+            atomic_store(&cpu1_held, 1);
+        else if (!atomic_exchange(&cpu1_go, 1))
+            pt_event_signal(&wake1);
+        else if (released) {
+            fprintf(stderr, "ptolemy: second CPU reset again\n");
+            atomic_store(&cpu1_reset, 1);
+            kick(cpu1);
+        }
+    }
     if (offset == 0x73) {
         atomic_store(&tb_want, !(v & 4));
         atomic_store_explicit(&c->irq, 1, memory_order_release);
@@ -1336,10 +1347,13 @@ static uint32_t irq1(CPU *c, uint32_t ack) {
     pt_clock_update(&clock1, now);
     if (ack & PEND_DEC)
         clock1.dec_pending = 0;
+    if (ack & PEND_RESET)
+        atomic_store(&cpu1_reset, 0);
     if (atomic_load(&machine_stop) || atomic_load(&stand_stop) || now >= end_ns)
         c->halted = 1;
     schedule_alarm();
-    return (clock1.dec_pending ? PEND_DEC : 0) | (pt_pic_output_cpu(&pic, 1) ? PEND_EXT : 0);
+    return (clock1.dec_pending ? PEND_DEC : 0) | (pt_pic_output_cpu(&pic, 1) ? PEND_EXT : 0) |
+           (atomic_load(&cpu1_reset) ? PEND_RESET : 0);
 }
 /* The window only publishes the target and wakes the owners. The timer
  * already interrupts tight translated loops at the earliest deadline. */
@@ -1433,7 +1447,7 @@ static void idle(CPU *c) {
     PtEvent *e = c == cpu1 ? &wake1 : &wake;
     uint64_t g = pt_event_generation(e);
     uint32_t pending = c == cpu1 ? irq1(c, 0) : irq(c, 0);
-    if (!(pending && (c->msr & MSR_EE)) && !c->halted) {
+    if (!(pending && (c->msr & MSR_EE)) && !(pending & PEND_RESET) && !c->halted) {
         pt_smp_sleep_begin(); /* the other CPU has the engine meanwhile */
         if (c->idle_max_ns)
             pt_event_nap(e, g, c->idle_max_ns);

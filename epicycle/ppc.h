@@ -35,7 +35,8 @@ static inline int env_on(const char *n) {
 } // a PT_* switch: unset, empty and "0" are off
 enum {
     PEND_EXT = 1,
-    PEND_DEC = 2
+    PEND_DEC = 2,
+    PEND_RESET = 4 // the soft reset line was pulsed: not masked by EE, and it ends every nap
 }; // pending interrupts
 
 // A CR field is stored as a 64-bit value V:

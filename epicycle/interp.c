@@ -757,7 +757,7 @@ void ppc_irq(CPU *c) {
     c->irq = 0;
     uint32_t p = pending(c, 0);
     while (c->msr & MSR_POW && c->spr[1008] & (ppc_7447a(c) ? 0x00600000 : 0x00E00000) &&
-           !(p && c->msr & MSR_EE)) { // 7447A bit 8 is HIGH_BAT_EN, not DOZE
+           !(p && c->msr & MSR_EE) && !(p & PEND_RESET)) { // 7447A bit 8 is HIGH_BAT_EN, not DOZE
         if (c->env_idle)
             c->env_idle(c);
         else if (c->dec_armed && c->msr & MSR_EE) { // sleep until DEC fires
@@ -775,6 +775,12 @@ void ppc_irq(CPU *c) {
         p = pending(c, 0);
         if (c->halted)
             return;
+    }
+    if (p & PEND_RESET) { // what else is pending waits: the handler starts with EE=0
+        pending(c, PEND_RESET);
+        ppc_exception(c, 0x100, c->pc, 0);
+        c->pend_masked = !!(p & ~PEND_RESET);
+        return;
     }
     c->pend_masked = p && !(c->msr & MSR_EE);
     if (!p || !(c->msr & MSR_EE))

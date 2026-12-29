@@ -161,6 +161,9 @@ if [ -z "${OPTICS_NO_TESTS:-}" ]; then
     clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread tests/smp-lock.c "$E"/smp.c -pthread -o build/test-smp-lock
     TSAN_OPTIONS=halt_on_error=1 build/test-smp-lock
     TSAN_OPTIONS=halt_on_error=1 build/test-smp-lock serial
+    # Two CPUs: a pulse on the second one's reset line takes it out of a nap, as Mac OS 9 restarts a CPU it stopped.
+    clang -std=gnu11 -D_DARWIN_C_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined tests/soft-reset.c "$E"/interp.c "$E"/altivec.c "$E"/mmu.c -lm -o build/test-soft-reset
+    ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 build/test-soft-reset
     clang -std=c11 -D_DARWIN_C_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=thread -Iinclude tests/event-poll.c src/platform.c -pthread -o build/test-event-poll
     TSAN_OPTIONS=halt_on_error=1 build/test-event-poll
     # A draw waiting for its shader (OPTICS_EXEC_BUSY) leaves the device lock free; its compile's completion runs it once.
